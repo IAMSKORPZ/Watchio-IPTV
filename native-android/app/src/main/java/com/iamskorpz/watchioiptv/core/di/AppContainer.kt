@@ -80,6 +80,7 @@ import com.iamskorpz.watchioiptv.feature.sports.v2.TheSportsDbBroadcastApi
 import com.iamskorpz.watchioiptv.feature.sports.v2.TheSportsDbBroadcastSource
 import com.iamskorpz.watchioiptv.feature.sports.v2.enabledSources
 import com.iamskorpz.watchioiptv.feature.backup.WatchioBackupRepository
+import com.iamskorpz.watchioiptv.feature.backup.ManagedBackupStore
 import com.iamskorpz.watchioiptv.feature.tvguide.TvGuideRepository
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -108,6 +109,7 @@ class AppContainer(context: Context) {
     val settingsRepository = WatchioSettingsRepository(appContext.watchioDataStore)
     val secretStore = AndroidSecretStore(appContext)
     val backupRepository = WatchioBackupRepository(appContext, database, appContext.watchioDataStore, secretStore)
+    val managedBackupStore = ManagedBackupStore(appContext)
     val providerCredentialStore = ProviderCredentialStore(secretStore)
     val networkModule = NetworkModule()
     val endpointManager = WatchioEndpointManager(

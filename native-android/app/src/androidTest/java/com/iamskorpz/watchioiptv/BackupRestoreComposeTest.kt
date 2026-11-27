@@ -22,6 +22,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
@@ -37,6 +38,8 @@ import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.security.AndroidSecretStore
 import com.iamskorpz.watchioiptv.feature.backup.BackupRestoreScreen
 import com.iamskorpz.watchioiptv.feature.backup.BackupRestoreViewModel
+import com.iamskorpz.watchioiptv.feature.backup.BackupPlatformCapabilities
+import com.iamskorpz.watchioiptv.feature.backup.ManagedBackupStore
 import com.iamskorpz.watchioiptv.feature.backup.WatchioBackupRepository
 import com.iamskorpz.watchioiptv.ui.theme.WatchioTheme
 import java.io.File
@@ -46,9 +49,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertEquals
 
 class BackupRestoreComposeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val allBackupCapabilities = BackupPlatformCapabilities(
+        canCreateDocument = true,
+        canOpenDocument = true,
+        hasDocumentsProvider = true,
+    )
 
     @Test fun backupScreenExplainsSecureIncludedAndExcludedContent() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -58,7 +68,7 @@ class BackupRestoreComposeTest {
             inputModeManager = LocalInputModeManager.current
             WatchioTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    BackupRestoreScreen(viewModel)
+                    BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
                 }
             }
         }
@@ -81,7 +91,9 @@ class BackupRestoreComposeTest {
         compose.setContent {
             inputModeManager = LocalInputModeManager.current
             WatchioTheme {
-                Column(Modifier.verticalScroll(rememberScrollState())) { BackupRestoreScreen(viewModel) }
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                }
             }
         }
 
@@ -111,6 +123,7 @@ class BackupRestoreComposeTest {
                         viewModel = viewModel,
                         launchCreateDocument = { throw ActivityNotFoundException() },
                         launchOpenDocument = { throw SecurityException() },
+                        platformCapabilities = allBackupCapabilities,
                     )
                 }
             }
@@ -133,12 +146,15 @@ class BackupRestoreComposeTest {
         val viewModel = createViewModel(context)
         compose.setContent {
             WatchioTheme {
-                Column(Modifier.verticalScroll(rememberScrollState())) { BackupRestoreScreen(viewModel) }
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                }
             }
         }
 
         compose.runOnIdle { viewModel.readBackup(context.contentResolver, null) }
-        compose.onNodeWithText("Backup selection cancelled.").assertIsDisplayed()
+        compose.waitUntil(5_000) { viewModel.state.value.error == "Backup selection cancelled." }
+        compose.onNodeWithText("Backup selection cancelled.").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun compactPortraitLargeFontLayoutKeepsActionsInsideViewport() {
@@ -148,7 +164,9 @@ class BackupRestoreComposeTest {
             CompositionLocalProvider(LocalDensity provides Density(density = 1f, fontScale = 1.5f)) {
                 WatchioTheme {
                     Box(Modifier.size(320.dp, 480.dp)) {
-                        Column(Modifier.verticalScroll(rememberScrollState())) { BackupRestoreScreen(viewModel) }
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                        }
                     }
                 }
             }
@@ -161,12 +179,50 @@ class BackupRestoreComposeTest {
         assert(restoreBounds.top > createBounds.bottom)
     }
 
+    @Test fun unavailableSafUsesManagedBackupAndTvFocusReachesIt() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val viewModel = createViewModel(context)
+        lateinit var inputModeManager: InputModeManager
+        compose.setContent {
+            inputModeManager = LocalInputModeManager.current
+            WatchioTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    BackupRestoreScreen(
+                        viewModel = viewModel,
+                        platformCapabilities = BackupPlatformCapabilities(false, false, false),
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithTag("backup-create").assertDoesNotExist()
+        compose.onNodeWithTag("backup-restore").assertDoesNotExist()
+        compose.onNodeWithTag("backup-managed-create").assertIsDisplayed()
+        compose.runOnIdle { inputModeManager.requestInputMode(InputMode.Keyboard) }
+        compose.onNodeWithTag("backup-credentials").requestFocus().performKeyInput { pressKey(Key.DirectionDown) }
+        compose.onNodeWithTag("backup-managed-create").assertIsFocused()
+
+        compose.runOnIdle {
+            viewModel.setPassword("safe-password")
+            viewModel.setConfirmPassword("safe-password")
+        }
+        compose.runOnIdle { viewModel.createManagedBackup() }
+        compose.waitUntil(30_000) {
+            viewModel.state.value.managedBackups.isNotEmpty() || viewModel.state.value.error != null
+        }
+        assertNull(viewModel.state.value.error)
+        assertEquals(1, viewModel.state.value.managedBackups.size)
+    }
+
     private fun createViewModel(context: Context): BackupRestoreViewModel {
         val database = Room.inMemoryDatabaseBuilder(context, WatchioDatabase::class.java).build()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val dataStore = PreferenceDataStoreFactory.create(scope = scope) {
             File(context.cacheDir, "backup-compose-${UUID.randomUUID()}.preferences_pb")
         }
-        return BackupRestoreViewModel(WatchioBackupRepository(context, database, dataStore, AndroidSecretStore(context)))
+        return BackupRestoreViewModel(
+            WatchioBackupRepository(context, database, dataStore, AndroidSecretStore(context)),
+            ManagedBackupStore(File(context.cacheDir, "managed-backup-compose-${UUID.randomUUID()}")),
+        )
     }
 }

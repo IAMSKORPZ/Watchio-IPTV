@@ -2,7 +2,10 @@ package com.iamskorpz.watchioiptv.feature.backup
 
 import android.content.ContentResolver
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
@@ -25,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +52,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import java.text.DateFormat
+import java.io.File
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,11 +71,18 @@ data class BackupRestoreUiState(
     val preview: BackupPreview? = null,
     val message: String? = null,
     val error: String? = null,
+    val managedBackups: List<ManagedBackupFile> = emptyList(),
+    val managedAvailableBytes: Long = 0,
 )
 
-class BackupRestoreViewModel(private val repository: WatchioBackupRepository) : ViewModel() {
+class BackupRestoreViewModel(
+    private val repository: WatchioBackupRepository,
+    private val managedStore: ManagedBackupStore,
+) : ViewModel() {
     private val mutableState = MutableStateFlow(BackupRestoreUiState())
     val state = mutableState.asStateFlow()
+
+    init { refreshManagedBackups() }
 
     fun setPassword(value: String) { mutableState.value = mutableState.value.copy(password = value, error = null) }
     fun setConfirmPassword(value: String) { mutableState.value = mutableState.value.copy(confirmPassword = value, error = null) }
@@ -84,6 +97,90 @@ class BackupRestoreViewModel(private val repository: WatchioBackupRepository) : 
             runCatching { repository.create(current.password.toCharArray(), current.includeCredentials) }
                 .onSuccess { bytes -> mutableState.value = mutableState.value.copy(busy = false, pendingExport = bytes, exportRequestId = current.exportRequestId + 1) }
                 .onFailure { fail(it.safeMessage("Backup creation failed.")) }
+        }
+    }
+
+    fun createManagedBackup() {
+        val current = mutableState.value
+        if (current.password.length < 10) return fail("Use a backup password with at least 10 characters.")
+        if (current.password != current.confirmPassword) return fail("Backup passwords do not match.")
+        viewModelScope.launch {
+            mutableState.value = current.copy(busy = true, error = null, message = null)
+            var bytes: ByteArray? = null
+            runCatching {
+                bytes = repository.create(current.password.toCharArray(), current.includeCredentials)
+                managedStore.save(requireNotNull(bytes))
+            }.onSuccess { backup ->
+                bytes?.fill(0)
+                mutableState.value = mutableState.value.copy(
+                    busy = false,
+                    password = "",
+                    confirmPassword = "",
+                    message = "Saved ${backup.displayName} inside Watchio.",
+                    error = null,
+                )
+                refreshManagedBackups()
+            }.onFailure { error ->
+                bytes?.fill(0)
+                fail(error.safeMessage("Unable to save managed backup."))
+            }
+        }
+    }
+
+    fun previewManagedBackup(id: String) {
+        val current = mutableState.value
+        if (current.password.length < 10) return fail("Enter the backup password before selecting a backup.")
+        viewModelScope.launch {
+            mutableState.value = current.copy(busy = true, error = null, message = null, preview = null, restorePayload = null)
+            var bytes: ByteArray? = null
+            runCatching {
+                bytes = withContext(Dispatchers.IO) { managedStore.read(id) }
+                repository.preview(requireNotNull(bytes), current.password.toCharArray())
+            }.onSuccess { (payload, preview) ->
+                bytes?.fill(0)
+                mutableState.value = mutableState.value.copy(busy = false, restorePayload = payload, preview = preview, error = null)
+            }.onFailure { error ->
+                bytes?.fill(0)
+                fail(error.safeMessage("Unable to read managed backup."))
+            }
+        }
+    }
+
+    fun renameManagedBackup(id: String, name: String) = mutateManaged("Unable to rename managed backup.") {
+        managedStore.rename(id, name)
+        "Managed backup renamed."
+    }
+
+    fun deleteManagedBackup(id: String) = mutateManaged("Unable to delete managed backup.") {
+        managedStore.delete(id)
+        "Managed backup deleted."
+    }
+
+    fun refreshManagedBackups() {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { managedStore.list() to managedStore.availableBytes() }
+            }.onSuccess { (backups, available) ->
+                mutableState.value = mutableState.value.copy(managedBackups = backups, managedAvailableBytes = available)
+            }.onFailure { error -> fail(error.safeMessage("Managed backup storage is unavailable.")) }
+        }
+    }
+
+    fun managedFileForSharing(id: String): File = managedStore.fileForSharing(id)
+
+    fun reportTransferUnavailable(error: Throwable) {
+        fail(error.safeMessage("No compatible app is available to transfer this backup."))
+    }
+
+    private fun mutateManaged(fallback: String, block: () -> String) {
+        viewModelScope.launch {
+            mutableState.value = mutableState.value.copy(busy = true, error = null, message = null)
+            runCatching { withContext(Dispatchers.IO) { block() } }
+                .onSuccess { message ->
+                    mutableState.value = mutableState.value.copy(busy = false, message = message)
+                    refreshManagedBackups()
+                }
+                .onFailure { error -> fail(error.safeMessage(fallback)) }
         }
     }
 
@@ -187,15 +284,22 @@ fun BackupRestoreScreen(
     viewModel: BackupRestoreViewModel,
     launchCreateDocument: ((String) -> Unit)? = null,
     launchOpenDocument: ((Array<String>) -> Unit)? = null,
+    platformCapabilities: BackupPlatformCapabilities? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val resolver = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    val capabilities = platformCapabilities ?: remember(context) { BackupPlatformCapabilityDetector.detect(context) }
     val passwordFocusRequester = remember { FocusRequester() }
     val confirmPasswordFocusRequester = remember { FocusRequester() }
     val credentialsFocusRequester = remember { FocusRequester() }
     val createFocusRequester = remember { FocusRequester() }
     val restoreFocusRequester = remember { FocusRequester() }
     val confirmRestoreFocusRequester = remember { FocusRequester() }
+    val managedCreateFocusRequester = remember { FocusRequester() }
+    var renameTarget by remember { mutableStateOf<ManagedBackupFile?>(null) }
+    var deleteTarget by remember { mutableStateOf<ManagedBackupFile?>(null) }
+    var renameValue by remember { mutableStateOf("") }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
         viewModel.writeBackup(resolver, it)
         createFocusRequester.requestFocus()
@@ -254,7 +358,14 @@ fun BackupRestoreScreen(
                 onCheckedChange = viewModel::setIncludeCredentials,
                 enabled = !state.busy,
                 modifier = Modifier.focusRequester(credentialsFocusRequester)
-                    .backupFocusNavigation(up = confirmPasswordFocusRequester, down = createFocusRequester)
+                    .backupFocusNavigation(
+                        up = confirmPasswordFocusRequester,
+                        down = if (capabilities.canCreateDocument || launchCreateDocument != null) {
+                            createFocusRequester
+                        } else {
+                            managedCreateFocusRequester
+                        },
+                    )
                     .testTag("backup-credentials"),
             )
         }
@@ -298,15 +409,50 @@ fun BackupRestoreScreen(
                         .testTag("backup-restore"),
                 ) { Text("Restore Backup") }
             }
+            val showCreateDocument = capabilities.canCreateDocument || launchCreateDocument != null
+            val showOpenDocument = capabilities.canOpenDocument || launchOpenDocument != null
             if (compact) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CreateAction()
-                    RestoreAction()
+                    if (showCreateDocument) CreateAction()
+                    if (showOpenDocument) RestoreAction()
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CreateAction()
-                    RestoreAction()
+                    if (showCreateDocument) CreateAction()
+                    if (showOpenDocument) RestoreAction()
+                }
+            }
+        }
+        Button(
+            onClick = viewModel::createManagedBackup,
+            enabled = !state.busy,
+            modifier = Modifier.focusRequester(managedCreateFocusRequester)
+                .backupFocusNavigation(up = credentialsFocusRequester)
+                .testTag("backup-managed-create"),
+        ) { Text("Save inside Watchio") }
+        Text("Managed backups")
+        Text("Backups stored inside Watchio survive restarts and updates, but may be removed if you uninstall the app or clear its data. Transfer important backups for safekeeping.")
+        Text("Available storage: ${formatBytes(state.managedAvailableBytes)}")
+        OutlinedButton(onClick = viewModel::refreshManagedBackups, enabled = !state.busy) { Text("Refresh Backups") }
+        if (state.managedBackups.isEmpty()) {
+            Text("No managed backups yet.")
+        } else {
+            state.managedBackups.forEach { backup ->
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("managed-backup-${backup.id}"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(backup.displayName)
+                    Text("${DateFormat.getDateTimeInstance().format(Date(backup.createdAtEpochMs))} • ${formatBytes(backup.sizeBytes)}")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { viewModel.previewManagedBackup(backup.id) }, enabled = !state.busy) { Text("Restore") }
+                        OutlinedButton(onClick = {
+                            runCatching { shareManagedBackup(context, viewModel.managedFileForSharing(backup.id)) }
+                                .onFailure(viewModel::reportTransferUnavailable)
+                        }, enabled = !state.busy) { Text("Transfer") }
+                        OutlinedButton(onClick = { renameTarget = backup; renameValue = backup.displayName.removeSuffix(ManagedBackupStore.EXTENSION) }, enabled = !state.busy) { Text("Rename") }
+                        OutlinedButton(onClick = { deleteTarget = backup }, enabled = !state.busy) { Text("Delete") }
+                    }
                 }
             }
         }
@@ -331,6 +477,40 @@ fun BackupRestoreScreen(
         HorizontalDivider()
         Text("Keep your password safe. Watchio cannot recover it. TV file pickers vary by device and may require an installed file manager.")
     }
+    renameTarget?.let { backup ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename backup") },
+            text = { OutlinedTextField(renameValue, { renameValue = it }, label = { Text("Backup name") }, singleLine = true) },
+            confirmButton = { Button(onClick = { viewModel.renameManagedBackup(backup.id, renameValue); renameTarget = null }) { Text("Rename") } },
+            dismissButton = { OutlinedButton(onClick = { renameTarget = null }) { Text("Cancel") } },
+        )
+    }
+    deleteTarget?.let { backup ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete managed backup?") },
+            text = { Text(backup.displayName) },
+            confirmButton = { Button(onClick = { viewModel.deleteManagedBackup(backup.id); deleteTarget = null }) { Text("Delete") } },
+            dismissButton = { OutlinedButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+private fun shareManagedBackup(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_SEND)
+        .setType("application/octet-stream")
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.startActivity(Intent.createChooser(intent, "Transfer encrypted Watchio backup"))
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "%.1f KB".format(bytes / 1024.0)
+    else -> "$bytes B"
 }
 
 private fun Modifier.backupFocusNavigation(
@@ -370,7 +550,7 @@ fun BackupRecoveryGate(status: BackupRecoveryStatus) {
     }
 }
 
-fun backupRestoreFactory(repository: WatchioBackupRepository) = object : ViewModelProvider.Factory {
+fun backupRestoreFactory(repository: WatchioBackupRepository, managedStore: ManagedBackupStore) = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T = BackupRestoreViewModel(repository) as T
+    override fun <T : ViewModel> create(modelClass: Class<T>): T = BackupRestoreViewModel(repository, managedStore) as T
 }

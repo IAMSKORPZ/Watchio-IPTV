@@ -1369,7 +1369,10 @@ fun WatchioNativeApp(
             }
             composable("settings/backup") {
                 val backupViewModel: com.iamskorpz.watchioiptv.feature.backup.BackupRestoreViewModel = viewModel(
-                    factory = com.iamskorpz.watchioiptv.feature.backup.backupRestoreFactory(container.backupRepository),
+                    factory = com.iamskorpz.watchioiptv.feature.backup.backupRestoreFactory(
+                        container.backupRepository,
+                        container.managedBackupStore,
+                    ),
                 )
                 SettingsDetailScreen("Backup & Restore", onBack = { navController.popBackStack() }) {
                     com.iamskorpz.watchioiptv.feature.backup.BackupRestoreScreen(backupViewModel)
