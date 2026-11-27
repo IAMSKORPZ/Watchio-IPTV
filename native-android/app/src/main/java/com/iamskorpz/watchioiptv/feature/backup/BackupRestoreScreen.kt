@@ -73,16 +73,26 @@ data class BackupRestoreUiState(
     val error: String? = null,
     val managedBackups: List<ManagedBackupFile> = emptyList(),
     val managedAvailableBytes: Long = 0,
+    val transfer: BackupTransferState = BackupTransferState(),
 )
 
 class BackupRestoreViewModel(
     private val repository: WatchioBackupRepository,
     private val managedStore: ManagedBackupStore,
 ) : ViewModel() {
+    private val transferServer = SecureBackupTransferServer(managedStore)
     private val mutableState = MutableStateFlow(BackupRestoreUiState())
     val state = mutableState.asStateFlow()
 
-    init { refreshManagedBackups() }
+    init {
+        refreshManagedBackups()
+        viewModelScope.launch {
+            transferServer.state.collect { transfer ->
+                mutableState.value = mutableState.value.copy(transfer = transfer)
+                if (!transfer.active && transfer.message?.startsWith("Backup received") == true) refreshManagedBackups()
+            }
+        }
+    }
 
     fun setPassword(value: String) { mutableState.value = mutableState.value.copy(password = value, error = null) }
     fun setConfirmPassword(value: String) { mutableState.value = mutableState.value.copy(confirmPassword = value, error = null) }
@@ -170,6 +180,19 @@ class BackupRestoreViewModel(
 
     fun reportTransferUnavailable(error: Throwable) {
         fail(error.safeMessage("No compatible app is available to transfer this backup."))
+    }
+
+    fun startSecureExport(id: String) = runCatching { transferServer.startExport(id) }
+        .onFailure { fail(it.safeMessage("Unable to start secure transfer.")) }
+
+    fun startSecureImport() = runCatching { transferServer.startImport() }
+        .onFailure { fail(it.safeMessage("Unable to start secure transfer.")) }
+
+    fun cancelSecureTransfer() = transferServer.cancel()
+
+    override fun onCleared() {
+        transferServer.close()
+        super.onCleared()
     }
 
     private fun mutateManaged(fallback: String, block: () -> String) {
@@ -434,6 +457,11 @@ fun BackupRestoreScreen(
         Text("Backups stored inside Watchio survive restarts and updates, but may be removed if you uninstall the app or clear its data. Transfer important backups for safekeeping.")
         Text("Available storage: ${formatBytes(state.managedAvailableBytes)}")
         OutlinedButton(onClick = viewModel::refreshManagedBackups, enabled = !state.busy) { Text("Refresh Backups") }
+        OutlinedButton(
+            onClick = viewModel::startSecureImport,
+            enabled = !state.busy && !state.transfer.active,
+            modifier = Modifier.testTag("backup-secure-import"),
+        ) { Text("Receive encrypted backup from computer") }
         if (state.managedBackups.isEmpty()) {
             Text("No managed backups yet.")
         } else {
@@ -450,12 +478,30 @@ fun BackupRestoreScreen(
                             runCatching { shareManagedBackup(context, viewModel.managedFileForSharing(backup.id)) }
                                 .onFailure(viewModel::reportTransferUnavailable)
                         }, enabled = !state.busy) { Text("Transfer") }
+                        OutlinedButton(
+                            onClick = { viewModel.startSecureExport(backup.id) },
+                            enabled = !state.busy && !state.transfer.active,
+                            modifier = Modifier.testTag("backup-secure-export-${backup.id}"),
+                        ) { Text("Secure transfer") }
                         OutlinedButton(onClick = { renameTarget = backup; renameValue = backup.displayName.removeSuffix(ManagedBackupStore.EXTENSION) }, enabled = !state.busy) { Text("Rename") }
                         OutlinedButton(onClick = { deleteTarget = backup }, enabled = !state.busy) { Text("Delete") }
                     }
                 }
             }
         }
+        if (state.transfer.active) {
+            HorizontalDivider()
+            Text(if (state.transfer.direction == BackupTransferDirection.EXPORT) "Secure transfer to computer" else "Secure transfer from computer")
+            Text("Computer address: ${state.transfer.host}:${state.transfer.port}")
+            Text("One-use authorization: ${state.transfer.authorization}", modifier = Modifier.testTag("backup-transfer-authorization"))
+            Text("This session expires in five minutes. The backup password is never transferred.")
+            OutlinedButton(
+                onClick = viewModel::cancelSecureTransfer,
+                modifier = Modifier.testTag("backup-transfer-cancel"),
+            ) { Text("Cancel secure transfer") }
+        }
+        state.transfer.message?.let { Text(it) }
+        state.transfer.error?.let { Text(it) }
         if (state.busy) CircularProgressIndicator()
         state.error?.let { Text(it) }
         state.message?.let { Text(it) }

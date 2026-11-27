@@ -112,11 +112,7 @@ class WatchioBackupCrypto(
         var plaintext: ByteArray? = null
         try {
             require(bytes.size in 1..MAX_BACKUP_BYTES) { "Backup file is empty or too large." }
-            val envelope = runCatching { json.decodeFromString<WatchioBackupEnvelope>(bytes.decodeToString()) }
-                .getOrElse { throw IllegalArgumentException("Invalid Watchio backup file.") }
-            require(envelope.format == WatchioBackupEnvelope.MAGIC && envelope.formatVersion == 1) { "Unsupported Watchio backup format." }
-            require(envelope.kdf == "PBKDF2WithHmacSHA256" && envelope.cipher == "AES-256-GCM") { "Unsupported backup encryption." }
-            require(envelope.iterations in WatchioBackupEnvelope.KDF_ITERATIONS..MAX_KDF_ITERATIONS) { "Unsupported backup encryption strength." }
+            val envelope = validateEnvelope(bytes)
             val salt = envelope.salt.b64Decode(16)
             val nonce = envelope.nonce.b64Decode(12)
             val encrypted = envelope.ciphertext.b64Decode()
@@ -133,6 +129,20 @@ class WatchioBackupCrypto(
             password.fill('\u0000')
             plaintext?.fill(0)
         }
+    }
+
+    fun validateEnvelope(bytes: ByteArray): WatchioBackupEnvelope {
+        require(bytes.size in 1..MAX_BACKUP_BYTES) { "Backup file is empty or too large." }
+        val envelope = runCatching { json.decodeFromString<WatchioBackupEnvelope>(bytes.decodeToString()) }
+            .getOrElse { throw IllegalArgumentException("Invalid Watchio backup file.") }
+        require(envelope.format == WatchioBackupEnvelope.MAGIC && envelope.formatVersion == 1) { "Unsupported Watchio backup format." }
+        require(envelope.kdf == "PBKDF2WithHmacSHA256" && envelope.cipher == "AES-256-GCM") { "Unsupported backup encryption." }
+        require(envelope.iterations in WatchioBackupEnvelope.KDF_ITERATIONS..MAX_KDF_ITERATIONS) { "Unsupported backup encryption strength." }
+        envelope.salt.b64Decode(16)
+        envelope.nonce.b64Decode(12)
+        envelope.ciphertext.b64Decode()
+        require(envelope.payloadSha256.matches(Regex("[0-9a-fA-F]{64}"))) { "Invalid backup integrity metadata." }
+        return envelope
     }
 
     private fun derive(password: CharArray, salt: ByteArray, iterations: Int): SecretKeySpec {
