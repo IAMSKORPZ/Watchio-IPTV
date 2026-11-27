@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -68,7 +69,7 @@ def auth_payload(port: int, username: str, mode: str, accepted: bool = True) -> 
 def safe_route(path: str) -> str:
     if path == "/player_api.php":
         return "api"
-    match = re.match(r"^/(live|movie|series)/[^/]+/[^/]+/(101|102|201|401)\.(ts|mp4)$", path)
+    match = re.match(r"^/(live|movie|series)/[^/]+/[^/]+/(101|102|201|401)\.(ts|mp4|m3u8)$", path)
     if match:
         return f"media:{match.group(1)}:{match.group(2)}"
     if path == "/xmltv.php":
@@ -89,6 +90,28 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(value, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_epg(self):
+        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        stamp = lambda value: value.strftime("%Y%m%d%H%M%S +0000")
+        programmes = []
+        for stream_id, title in (("101", "Synthetic Live Fixture"), ("102", "Synthetic Live Recovery Fixture")):
+            programmes.append(
+                f'<programme start="{stamp(now)}" stop="{stamp(now + timedelta(hours=1))}" channel="{stream_id}">'
+                f"<title>{title}</title><desc>Authorised local EPG fixture.</desc></programme>"
+            )
+        body = (
+            '<?xml version="1.0" encoding="UTF-8"?><tv>'
+            '<channel id="101"><display-name>Synthetic Live Fixture</display-name></channel>'
+            '<channel id="102"><display-name>Synthetic Live Recovery Fixture</display-name></channel>'
+            + "".join(programmes)
+            + "</tv>"
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/xml; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -150,7 +173,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json([])
             return
 
-        if re.match(r"^/(live|movie|series)/[^/]+/[^/]+/(101|102|201|401)\.(ts|mp4)$", parsed.path):
+        if parsed.path == "/xmltv.php":
+            self.send_epg()
+            return
+
+        media_match = re.match(r"^/(live|movie|series)/[^/]+/[^/]+/(101|102|201|401)\.(ts|mp4|m3u8)$", parsed.path)
+        segment_match = re.match(r"^/(live)/[^/]+/[^/]+/(segment-\d+\.ts)$", parsed.path)
+        if media_match or segment_match:
             if self.server.stream_status != 200:
                 self.send_error(self.server.stream_status)
                 return
@@ -161,7 +190,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.mode == "broken-stream":
                 self.send_error(500)
                 return
-            self.send_media()
+            if media_match and media_match.group(3) == "m3u8":
+                self.send_hls_playlist(parsed.path)
+            elif segment_match:
+                self.send_file(os.path.join(self.server.hls_directory, segment_match.group(2)), "video/mp2t")
+            else:
+                self.send_media()
             return
 
         self.send_error(404)
@@ -183,7 +217,32 @@ class Handler(BaseHTTPRequestHandler):
             raise TimeoutError("Synthetic catalogue gate timed out before release.")
 
     def send_media(self):
-        size = os.path.getsize(self.server.media)
+        media_type = "video/mp2t" if self.server.media.lower().endswith(".ts") else "video/mp4"
+        self.send_file(self.server.media, media_type)
+
+    def send_hls_playlist(self, request_path: str):
+        if not self.server.hls_directory:
+            self.send_error(404)
+            return
+        playlist = os.path.join(self.server.hls_directory, "index.m3u8")
+        prefix = request_path.rsplit("/", 1)[0]
+        lines = []
+        with open(playlist, "r", encoding="utf-8") as source:
+            for line in source:
+                stripped = line.strip()
+                lines.append(f"{prefix}/{stripped}" if stripped and not stripped.startswith("#") else stripped)
+        body = ("\n".join(lines) + "\n").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_file(self, path: str, media_type: str):
+        if not os.path.isfile(path):
+            self.send_error(404)
+            return
+        size = os.path.getsize(path)
         start, end = 0, size - 1
         range_header = self.headers.get("Range")
         if range_header:
@@ -199,13 +258,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         length = end - start + 1
         self.send_response(206 if range_header else 200)
-        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Type", media_type)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
         if range_header:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
-        with open(self.server.media, "rb") as source:
+        with open(path, "rb") as source:
             source.seek(start)
             remaining = length
             while remaining:
@@ -223,6 +282,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--media", required=True)
+    parser.add_argument("--hls-directory")
     parser.add_argument(
         "--mode",
         choices=("healthy", "http500", "reject", "disabled", "expired", "broken-stream", "drop-stream"),
@@ -235,6 +295,7 @@ def main():
     args = parser.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.media = os.path.abspath(args.media)
+    server.hls_directory = os.path.abspath(args.hls_directory) if args.hls_directory else None
     server.mode = args.mode
     server.stream_status = args.stream_status
     server.throttle_delay = max(0.0, args.throttle_delay)

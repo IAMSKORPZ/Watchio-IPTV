@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import pathlib
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -21,6 +22,7 @@ class RunningFixture:
     def __init__(self, port, mode="healthy", delay_catalogue=False):
         self.server = FIXTURE.ThreadingHTTPServer(("127.0.0.1", port), FIXTURE.Handler)
         self.server.media = str(FIXTURE_PATH)
+        self.server.hls_directory = None
         self.server.mode = mode
         self.server.stream_status = 200
         self.server.throttle_delay = 0.0
@@ -170,6 +172,33 @@ class SyntheticFixtureTest(unittest.TestCase):
                 200,
                 request(port, "watchio_test_a", "synthetic_only_a", "get_vod_streams")[0],
             )
+
+    def test_epg_and_hls_are_original_loopback_fixtures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            hls = pathlib.Path(directory)
+            (hls / "index.m3u8").write_text(
+                "#EXTM3U\n#EXTINF:1,\nsegment-000.ts\n#EXT-X-ENDLIST\n",
+                encoding="utf-8",
+            )
+            (hls / "segment-000.ts").write_bytes(b"synthetic-segment")
+            with RunningFixture(0) as fixture:
+                fixture.server.hls_directory = directory
+                port = fixture.server.server_port
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/xmltv.php", timeout=2) as response:
+                    epg = response.read().decode()
+                self.assertIn('channel id="101"', epg)
+                self.assertIn("Authorised local EPG fixture.", epg)
+
+                path = f"http://127.0.0.1:{port}/live/watchio_test_a/synthetic_only_a/101.m3u8"
+                with urllib.request.urlopen(path, timeout=2) as response:
+                    playlist = response.read().decode()
+                self.assertIn(
+                    "/live/watchio_test_a/synthetic_only_a/segment-000.ts",
+                    playlist,
+                )
+                segment = path.rsplit("/", 1)[0] + "/segment-000.ts"
+                with urllib.request.urlopen(segment, timeout=2) as response:
+                    self.assertEqual(b"synthetic-segment", response.read())
 
 
 if __name__ == "__main__":
