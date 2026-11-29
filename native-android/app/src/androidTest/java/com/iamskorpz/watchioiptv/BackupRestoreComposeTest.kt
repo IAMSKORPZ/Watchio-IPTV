@@ -133,11 +133,15 @@ class BackupRestoreComposeTest {
         compose.onNodeWithTag("backup-password-confirm").performTextInput("safe-password")
         compose.onNodeWithTag("backup-create").performClick()
         compose.waitUntil(30_000) { viewModel.state.value.error != null }
-        compose.onNodeWithText("No compatible document picker is available to save this backup.").assertIsDisplayed()
+        compose.onNodeWithText("No compatible document picker is available to save this backup.")
+            .performScrollTo()
+            .assertIsDisplayed()
         compose.onNodeWithTag("backup-create").assertIsFocused()
 
         compose.onNodeWithTag("backup-restore").performClick()
-        compose.onNodeWithText("No compatible document picker is available to select a backup.").assertIsDisplayed()
+        compose.onNodeWithText("No compatible document picker is available to select a backup.")
+            .performScrollTo()
+            .assertIsDisplayed()
         compose.onNodeWithTag("backup-restore").assertIsFocused()
     }
 

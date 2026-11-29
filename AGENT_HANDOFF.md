@@ -2336,3 +2336,19 @@ Final pre-commit validation results:
 - Fresh validation: JVM `3577/3577` PASS; synthetic fixture `8/8` PASS; `lintDebug`, `lintRelease`, `assembleDebug`, `assembleLocal`, `assembleUitest`, `assembleUitestAndroidTest`, and `assembleRelease` PASS. Windows Gradle connected runner was blocked before tests by UTP `FileNotFoundException: Invalid file path` for the wireless serial. Direct instrumentation stalled for ten minutes after the app backgrounded, so no fresh instrumentation pass is claimed; prior Sony `17/17` remains historical.
 - Sony cleanup PASS: original UITEST APK restored with SHA-256 `3F9C5DBD4E857BD957ED9CC423DBCF2294C7ACA2EAE817C95B7EE650B31115AD`; original isolated data restored with 24/24 files, zero missing, zero extra, and zero SHA-256 mismatches. Task fixture listeners and ADB reverse mappings were removed. Production Watchio and S22 were untouched.
 - Latest-source S22 physical acceptance remains PENDING. DEV integration is locally reviewable after the secure-transfer commit, but production release remains NO-GO pending fresh phone regression and incomplete Sony failure-matrix evidence.
+
+# Combined S22/Sony backup portability acceptance (2026-11-29)
+
+- Authorised isolated package only: `com.iamskorpz.watchioiptv.uitest`. Production packages and data were not accessed.
+- Samsung S22 and Sony BRAVIA each passed the selected backup/recovery/navigation suite `17/17`, `PlayerSurfaceInstrumentedTest` `1/1`, and `OfflineDownloadsMigrationTest` `4/4`.
+- Fixed one test-only visibility defect by scrolling the SAF error assertion into view. No production behaviour changed.
+- Added test-only cross-device portability coverage using real `ManagedBackupStore`, encrypted `.watchio` files, `SecureBackupTransferServer`, temporary Room/DataStore/SecretStore state, and every-field assertions.
+- S22 to Sony encrypted transfer/restore: PASS. Backup SHA-256 `1963E1E72AABC66637333CF7F3B0038F48FBA9624ACAE0212F946B354DCC7581`.
+- Sony to S22 encrypted transfer/restore: PASS. Backup SHA-256 `BE600687441FD6C5B35C0DF69B01007D406C3E3072042EC28C87328D7C234482`.
+- Provider fields, credentials, favourites, history, EPG sources, theme, refresh interval, input mode, and destination-only provider/secret preservation all passed. Transfer was computer-mediated through the authenticated one-use protocol; ADB did not move backup files.
+- Sony synthetic H264/AAC playback remained healthy. HTTP 404 produced the expected `Stream returned an HTTP error.` state without crash or ANR. Full fresh 500, interrupted-stream, missing-HLS-segment, and rapid-switch physical matrix remains NOT VERIFIED.
+- Windows UTP root cause confirmed: the connected Sony `IP:port` serial generated an invalid Windows path. Explicit S22-only UTP execution passed `1/1`; Sony validation used direct instrumentation.
+- Fresh final gates: `compileUitestAndroidTestKotlin`, `lintDebug`, and `assembleUitestAndroidTest` PASS; `git diff --check` PASS. Historical unchanged-production JVM result remains `3577/3577` PASS and was not rerun.
+- Cleanup PASS. Both devices restored to their original isolated APKs and exact `49/49` data-path inventories. S22 APK SHA-256 `823EAEB58776206B38FEA8C50EA8CAD44B6AFFD0F63B54E2732C5E57CDDC1AB3`; Sony APK SHA-256 `3F9C5DBD4E857BD957ED9CC423DBCF2294C7ACA2EAE817C95B7EE650B31115AD`. Fixture processes and ADB reverse mappings were removed.
+- Remaining acceptance: physical S22 SAF picker round trip, complete fresh Sony playback failure matrix, and manual audible audio-track confirmation. These block production release, not the local test-only portability commit.
+- Protected `native-android/update/update.json` remains SHA-256 `1675DD8C82B446591C640F3BECB70CCB11524831ACFADF5B8A0D72A68A02C641`.
