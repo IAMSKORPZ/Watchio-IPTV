@@ -19,7 +19,24 @@ class Handler(SimpleHTTPRequestHandler):
         print(f"method={self.command} path={self.path.split('?', 1)[0]} status={args[1]}", flush=True)
 
     def do_GET(self):
-        if self.path.split("?", 1)[0] == "/playlist.m3u":
+        path = self.path.split("?", 1)[0]
+        if path == "/acceptance.m3u":
+            self.send_text(self.acceptance_playlist(), "audio/x-mpegurl")
+            return
+        if path == "/http-500.ts":
+            self.send_error(500)
+            return
+        if path == "/interrupted.ts":
+            self.send_interrupted("watchio-h264-aac.ts")
+            return
+        if path == "/hls-missing/index.m3u8":
+            source = Path("hls-live-style/index.m3u8").read_text(encoding="utf-8")
+            segments = [line for line in source.splitlines() if line and not line.startswith("#")]
+            if segments:
+                source = source.replace(segments[-1], "missing-segment.ts", 1)
+            self.send_text(source, "application/vnd.apple.mpegurl")
+            return
+        if path == "/playlist.m3u":
             self.send_text(self.playlist(), "audio/x-mpegurl")
             return
         if self.path.split("?", 1)[0] == "/epg.xml":
@@ -29,6 +46,19 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_range()
             return
         super().do_GET()
+
+    def send_interrupted(self, filename):
+        target = Path(filename)
+        size = target.stat().st_size
+        partial = max(1, size // 3)
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp2t")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        with target.open("rb") as source:
+            self.wfile.write(source.read(partial))
+            self.wfile.flush()
+        self.close_connection = True
 
     def send_range(self):
         relative = unquote(urlparse(self.path).path).lstrip("/")
@@ -87,6 +117,24 @@ class Handler(SimpleHTTPRequestHandler):
             f"{base}/hls-live-style/index.m3u8",
             "",
         ))
+
+    def acceptance_playlist(self):
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        channels = (
+            ("500", "Synthetic HTTP 500", f"{base}/http-500.ts"),
+            ("interrupt", "Synthetic Interrupted", f"{base}/interrupted.ts"),
+            ("missing", "Synthetic Missing HLS", f"{base}/hls-missing/index.m3u8"),
+            ("ts", "Synthetic Valid TS", f"{base}/watchio-h264-aac.ts"),
+            ("hls", "Synthetic Valid HLS", f"{base}/hls-live-style/index.m3u8"),
+        )
+        lines = ["#EXTM3U"]
+        for channel_id, name, url in channels:
+            lines.extend((
+                f'#EXTINF:-1 tvg-id="watchio.acceptance.{channel_id}" group-title="Acceptance",{name}',
+                url,
+            ))
+        lines.append("")
+        return "\n".join(lines)
 
     def epg(self):
         now = dt.datetime.now(dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
