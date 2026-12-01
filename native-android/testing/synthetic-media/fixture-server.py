@@ -7,6 +7,7 @@ import html
 import mimetypes
 import os
 import re
+import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -29,12 +30,14 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/interrupted.ts":
             self.send_interrupted("watchio-h264-aac.ts")
             return
+        if path == "/hls-interrupted/index.m3u8":
+            self.send_fault_playlist("/interrupted-segment.ts")
+            return
+        if path == "/interrupted-segment.ts":
+            self.send_interrupted("hls-live-style/segment-003.ts")
+            return
         if path == "/hls-missing/index.m3u8":
-            source = Path("hls-live-style/index.m3u8").read_text(encoding="utf-8")
-            segments = [line for line in source.splitlines() if line and not line.startswith("#")]
-            if segments:
-                source = source.replace(segments[-1], "missing-segment.ts", 1)
-            self.send_text(source, "application/vnd.apple.mpegurl")
+            self.send_fault_playlist("/missing-segment.ts")
             return
         if path == "/playlist.m3u":
             self.send_text(self.playlist(), "audio/x-mpegurl")
@@ -50,15 +53,34 @@ class Handler(SimpleHTTPRequestHandler):
     def send_interrupted(self, filename):
         target = Path(filename)
         size = target.stat().st_size
-        partial = max(1, size // 3)
+        partial = max(1, (size * 3) // 4)
         self.send_response(200)
         self.send_header("Content-Type", "video/mp2t")
         self.send_header("Content-Length", str(size))
         self.end_headers()
         with target.open("rb") as source:
-            self.wfile.write(source.read(partial))
-            self.wfile.flush()
+            remaining = partial
+            while remaining:
+                chunk = source.read(min(32 * 1024, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                remaining -= len(chunk)
+                time.sleep(0.05)
         self.close_connection = True
+
+    def send_fault_playlist(self, final_segment):
+        source = Path("hls-live-style/index.m3u8").read_text(encoding="utf-8")
+        segments = [line for line in source.splitlines() if line and not line.startswith("#")]
+        if segments:
+            source = source.replace(segments[-1], final_segment, 1)
+        source = "\n".join(
+            line if not line or line.startswith("#") or line.startswith("/")
+            else f"/hls-live-style/{line}"
+            for line in source.splitlines()
+        ) + "\n"
+        self.send_text(source, "application/vnd.apple.mpegurl")
 
     def send_range(self):
         relative = unquote(urlparse(self.path).path).lstrip("/")
@@ -122,7 +144,7 @@ class Handler(SimpleHTTPRequestHandler):
         base = f"http://127.0.0.1:{self.server.server_port}"
         channels = (
             ("500", "Synthetic HTTP 500", f"{base}/http-500.ts"),
-            ("interrupt", "Synthetic Interrupted", f"{base}/interrupted.ts"),
+            ("interrupt", "Synthetic Interrupted", f"{base}/hls-interrupted/index.m3u8"),
             ("missing", "Synthetic Missing HLS", f"{base}/hls-missing/index.m3u8"),
             ("ts", "Synthetic Valid TS", f"{base}/watchio-h264-aac.ts"),
             ("hls", "Synthetic Valid HLS", f"{base}/hls-live-style/index.m3u8"),

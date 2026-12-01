@@ -79,7 +79,7 @@ class SonyPlaybackAcceptanceActivity : ComponentActivity() {
     companion object {
         private val CHANNELS = listOf(
             "Synthetic HTTP 500" to "http://127.0.0.1:18090/http-500.ts",
-            "Synthetic Interrupted" to "http://127.0.0.1:18090/interrupted.ts",
+            "Synthetic Interrupted" to "http://127.0.0.1:18090/hls-interrupted/index.m3u8",
             "Synthetic Missing HLS" to "http://127.0.0.1:18090/hls-missing/index.m3u8",
             "Synthetic Valid TS" to "http://127.0.0.1:18090/watchio-h264-aac.ts",
             "Synthetic Valid HLS" to "http://127.0.0.1:18090/hls-live-style/index.m3u8",
