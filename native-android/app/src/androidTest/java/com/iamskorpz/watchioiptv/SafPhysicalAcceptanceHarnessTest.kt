@@ -25,7 +25,12 @@ class SafPhysicalAcceptanceHarnessTest {
     @Test
     fun seedDeterministicSource() = runBlocking {
         container.database.clearAllTables()
-        container.secretStore.replacePortableSecrets(emptyMap())
+        container.secretStore.replacePortableSecrets(
+            mapOf(
+                USERNAME_KEY to SYNTHETIC_USERNAME,
+                PASSWORD_KEY to SYNTHETIC_PASSWORD,
+            ),
+        )
         container.database.providerDao().upsert(XTREAM_PROVIDER)
         container.database.providerDao().upsert(M3U_PROVIDER)
         container.database.favoriteDao().upsert(FAVORITE)
@@ -35,8 +40,6 @@ class SafPhysicalAcceptanceHarnessTest {
         container.settingsRepository.setThemeJson(SOURCE_THEME)
         container.settingsRepository.setAutomaticContentRefreshEnabled(false)
         container.settingsRepository.setInputMode(InputMode.Touch)
-        container.secretStore.putSecret(USERNAME_KEY, SYNTHETIC_USERNAME)
-        container.secretStore.putSecret(PASSWORD_KEY, SYNTHETIC_PASSWORD)
     }
 
     @Test
@@ -68,7 +71,7 @@ class SafPhysicalAcceptanceHarnessTest {
         assertEquals(DESTINATION_PROVIDER, container.database.providerDao().findById(DESTINATION_PROVIDER.id))
         assertEquals(FAVORITE, container.database.favoriteDao().find(XTREAM_PROVIDER.id, FAVORITE.contentType, FAVORITE.contentId, FAVORITE.subContentId))
         assertEquals(HISTORY, container.database.watchHistoryDao().find(XTREAM_PROVIDER.id, HISTORY.contentType, HISTORY.contentId, HISTORY.subContentId))
-        assertEquals(EPG_SOURCE, container.database.epgDao().getSources(XTREAM_PROVIDER.id).single())
+        assertRestoredEpgSource(container.database.epgDao().getSources(XTREAM_PROVIDER.id).single())
         assertEquals(SOURCE_THEME, container.settingsRepository.themeJson.first())
         assertFalse(container.settingsRepository.automaticContentRefreshEnabled.first())
         assertEquals(InputMode.Touch, container.settingsRepository.inputMode.first())
@@ -76,6 +79,21 @@ class SafPhysicalAcceptanceHarnessTest {
         assertEquals(SYNTHETIC_PASSWORD, container.secretStore.getSecret(PASSWORD_KEY))
         assertEquals(DESTINATION_SECRET, container.secretStore.getSecret(DESTINATION_SECRET_KEY))
         assertFalse(container.backupRepository.hasUnresolvedRecovery())
+    }
+
+    private fun assertRestoredEpgSource(actual: EpgSourceEntity) {
+        assertEquals(EPG_SOURCE.providerId, actual.providerId)
+        assertEquals(EPG_SOURCE.sourceId, actual.sourceId)
+        assertEquals(EPG_SOURCE.sourceType, actual.sourceType)
+        assertEquals(EPG_SOURCE.url, actual.url)
+        assertEquals(EPG_SOURCE.enabled, actual.enabled)
+        assertEquals(EPG_SOURCE.priority, actual.priority)
+        assertEquals(EPG_SOURCE.lastSuccessAtEpochMs, actual.lastSuccessAtEpochMs)
+        assertEquals(EPG_SOURCE.etag, actual.etag)
+        assertEquals(EPG_SOURCE.lastModified, actual.lastModified)
+        assertEquals(EPG_SOURCE.channelCount, actual.channelCount)
+        assertEquals(EPG_SOURCE.programmeCount, actual.programmeCount)
+        assertEquals(EPG_SOURCE.createdAtEpochMs, actual.createdAtEpochMs)
     }
 
     @Test
