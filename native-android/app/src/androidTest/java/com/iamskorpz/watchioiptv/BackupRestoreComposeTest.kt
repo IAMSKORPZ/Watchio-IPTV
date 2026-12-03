@@ -4,7 +4,10 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.InputMode
@@ -64,7 +67,9 @@ class BackupRestoreComposeTest {
         compose.setContent {
             inputModeManager = LocalInputModeManager.current
             WatchioTheme {
-                BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                }
             }
         }
 
@@ -86,7 +91,9 @@ class BackupRestoreComposeTest {
         compose.setContent {
             inputModeManager = LocalInputModeManager.current
             WatchioTheme {
-                BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                }
             }
         }
 
@@ -111,12 +118,14 @@ class BackupRestoreComposeTest {
         val viewModel = createViewModel(context)
         compose.setContent {
             WatchioTheme {
-                BackupRestoreScreen(
-                    viewModel = viewModel,
-                    launchCreateDocument = { throw ActivityNotFoundException() },
-                    launchOpenDocument = { throw SecurityException() },
-                    platformCapabilities = allBackupCapabilities,
-                )
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    BackupRestoreScreen(
+                        viewModel = viewModel,
+                        launchCreateDocument = { throw ActivityNotFoundException() },
+                        launchOpenDocument = { throw SecurityException() },
+                        platformCapabilities = allBackupCapabilities,
+                    )
+                }
             }
         }
 
@@ -141,7 +150,9 @@ class BackupRestoreComposeTest {
         val viewModel = createViewModel(context)
         compose.setContent {
             WatchioTheme {
-                BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                }
             }
         }
 
@@ -157,7 +168,9 @@ class BackupRestoreComposeTest {
             CompositionLocalProvider(LocalDensity provides Density(density = 1f, fontScale = 1.5f)) {
                 WatchioTheme {
                     Box(Modifier.size(320.dp, 480.dp)) {
-                        BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                        }
                     }
                 }
             }
@@ -177,10 +190,12 @@ class BackupRestoreComposeTest {
         compose.setContent {
             inputModeManager = LocalInputModeManager.current
             WatchioTheme {
-                BackupRestoreScreen(
-                    viewModel = viewModel,
-                    platformCapabilities = BackupPlatformCapabilities(false, false, false),
-                )
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    BackupRestoreScreen(
+                        viewModel = viewModel,
+                        platformCapabilities = BackupPlatformCapabilities(false, false, false),
+                    )
+                }
             }
         }
 
