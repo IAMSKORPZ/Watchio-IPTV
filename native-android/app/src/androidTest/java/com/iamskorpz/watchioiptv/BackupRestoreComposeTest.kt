@@ -2,6 +2,7 @@ package com.iamskorpz.watchioiptv
 
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -138,7 +139,10 @@ class BackupRestoreComposeTest {
             .assertIsDisplayed()
         compose.onNodeWithTag("backup-create").assertIsFocused()
 
-        compose.onNodeWithTag("backup-restore").performClick()
+        compose.onNodeWithTag("backup-restore").performScrollTo().performClick()
+        compose.waitUntil(5_000) {
+            viewModel.state.value.error == "No compatible document picker is available to select a backup."
+        }
         compose.onNodeWithText("No compatible document picker is available to select a backup.")
             .performScrollTo()
             .assertIsDisplayed()
@@ -156,9 +160,32 @@ class BackupRestoreComposeTest {
             }
         }
 
-        compose.runOnIdle { viewModel.readBackup(context.contentResolver, null) }
+        compose.runOnIdle { viewModel.selectRestoreDocument(null) }
         compose.waitUntil(5_000) { viewModel.state.value.error == "Backup selection cancelled." }
         compose.onNodeWithText("Backup selection cancelled.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun selectedBackupUriShowsPasswordPromptBeforeReadingBackup() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val viewModel = createViewModel(context)
+        val selectedUri = Uri.parse("content://watchio.test/backup.watchio")
+        compose.setContent {
+            WatchioTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    BackupRestoreScreen(viewModel, platformCapabilities = allBackupCapabilities)
+                }
+            }
+        }
+
+        compose.runOnIdle { viewModel.selectRestoreDocument(selectedUri) }
+
+        compose.onNodeWithTag("backup-restore-password-dialog").assertIsDisplayed()
+        compose.onNodeWithText("Enter backup password").assertIsDisplayed()
+        compose.onNodeWithTag("backup-restore-password").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(selectedUri, viewModel.state.value.pendingRestoreUri)
+            assertEquals(true, viewModel.state.value.restorePasswordPrompt)
+        }
     }
 
     @Test fun compactPortraitLargeFontLayoutKeepsActionsInsideViewport() {

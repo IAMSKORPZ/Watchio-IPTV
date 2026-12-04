@@ -67,6 +67,8 @@ data class BackupRestoreUiState(
     val busy: Boolean = false,
     val pendingExport: ByteArray? = null,
     val exportRequestId: Int = 0,
+    val pendingRestoreUri: Uri? = null,
+    val restorePasswordPrompt: Boolean = false,
     val restorePayload: WatchioBackupPayload? = null,
     val preview: BackupPreview? = null,
     val message: String? = null,
@@ -250,10 +252,32 @@ class BackupRestoreViewModel(
         fail(error.safeMessage("No compatible document picker is available to select a backup."))
     }
 
-    fun readBackup(resolver: ContentResolver, uri: Uri?) {
-        val current = mutableState.value
+    fun selectRestoreDocument(uri: Uri?) {
         if (uri == null) return fail("Backup selection cancelled.")
-        if (current.password.length < 10) return fail("Enter the backup password before selecting a file.")
+        mutableState.value = mutableState.value.copy(
+            password = "",
+            pendingRestoreUri = uri,
+            restorePasswordPrompt = true,
+            restorePayload = null,
+            preview = null,
+            message = null,
+            error = null,
+        )
+    }
+
+    fun cancelRestorePasswordPrompt() {
+        mutableState.value = mutableState.value.copy(
+            password = "",
+            pendingRestoreUri = null,
+            restorePasswordPrompt = false,
+            error = null,
+        )
+    }
+
+    fun previewSelectedBackup(resolver: ContentResolver) {
+        val current = mutableState.value
+        val uri = current.pendingRestoreUri ?: return fail("Select a backup file first.")
+        if (current.password.length < 10) return fail("Enter the backup password to continue.")
         viewModelScope.launch {
             mutableState.value = current.copy(busy = true, error = null, message = null, preview = null, restorePayload = null)
             runCatching {
@@ -268,7 +292,15 @@ class BackupRestoreViewModel(
                     bytes.fill(0)
                 }
             }.onSuccess { (payload, preview) ->
-                mutableState.value = mutableState.value.copy(busy = false, restorePayload = payload, preview = preview, error = null)
+                mutableState.value = mutableState.value.copy(
+                    busy = false,
+                    password = "",
+                    pendingRestoreUri = null,
+                    restorePasswordPrompt = false,
+                    restorePayload = payload,
+                    preview = preview,
+                    error = null,
+                )
             }.onFailure { fail(it.safeMessage("Unable to read backup.")) }
         }
     }
@@ -328,7 +360,7 @@ fun BackupRestoreScreen(
         createFocusRequester.requestFocus()
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        viewModel.readBackup(resolver, it)
+        viewModel.selectRestoreDocument(it)
         restoreFocusRequester.requestFocus()
     }
     val inputModeManager = LocalInputModeManager.current
@@ -539,6 +571,41 @@ fun BackupRestoreScreen(
             text = { Text(backup.displayName) },
             confirmButton = { Button(onClick = { viewModel.deleteManagedBackup(backup.id); deleteTarget = null }) { Text("Delete") } },
             dismissButton = { OutlinedButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+        )
+    }
+    if (state.restorePasswordPrompt) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelRestorePasswordPrompt,
+            modifier = Modifier.testTag("backup-restore-password-dialog"),
+            title = { Text("Enter backup password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Enter the password used when this backup was created.")
+                    OutlinedTextField(
+                        value = state.password,
+                        onValueChange = viewModel::setPassword,
+                        label = { Text("Backup password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth().testTag("backup-restore-password"),
+                    )
+                    state.error?.let { Text(it) }
+                    if (state.busy) CircularProgressIndicator()
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.previewSelectedBackup(resolver) },
+                    enabled = !state.busy,
+                    modifier = Modifier.testTag("backup-restore-password-confirm"),
+                ) { Text("Continue") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = viewModel::cancelRestorePasswordPrompt, enabled = !state.busy) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 }
