@@ -94,6 +94,7 @@ def prepare(
     source_sha: str,
     release_notes: list[str],
     published_at: str,
+    mandatory: bool = False,
 ) -> dict:
     base = load_manifest(base_manifest_path)
     requested = semantic_version(version_name)
@@ -126,7 +127,7 @@ def prepare(
         "versionCode": version_code,
         "versionName": version_name,
         "minimumSupportedVersionCode": base["minimumSupportedVersionCode"],
-        "mandatory": False,
+        "mandatory": mandatory,
         "publishedAt": published_at,
         "releaseNotes": notes,
         "githubRelease": release_url,
@@ -149,6 +150,7 @@ def main() -> None:
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--release-notes-file", type=Path, required=True)
     parser.add_argument("--published-at", default=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+    parser.add_argument("--mandatory", action="store_true")
     args = parser.parse_args()
     notes = args.release_notes_file.read_text(encoding="utf-8").splitlines()
     prepare(
@@ -160,6 +162,7 @@ def main() -> None:
         args.source_sha,
         notes,
         args.published_at,
+        args.mandatory,
     )
 
 

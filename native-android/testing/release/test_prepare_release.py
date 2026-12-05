@@ -33,10 +33,10 @@ class PrepareReleaseTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_prepare(self, version="0.1.8", code=21):
+    def run_prepare(self, version="0.1.8", code=21, mandatory=False):
         return prepare(
             self.base, self.apk, self.root / "out", version, code,
-            "1" * 40, ["Release note"], "2026-11-22T00:00:00Z",
+            "1" * 40, ["Release note"], "2026-11-22T00:00:00Z", mandatory,
         )
 
     def test_generates_canonical_asset_checksum_and_immutable_urls(self):
@@ -49,6 +49,10 @@ class PrepareReleaseTest(unittest.TestCase):
     def test_rejects_duplicate_version_name(self):
         with self.assertRaises(ReleaseValidationError):
             self.run_prepare(version="0.1.7", code=21)
+
+    def test_generates_mandatory_update_metadata_when_requested(self):
+        manifest = self.run_prepare(mandatory=True)
+        self.assertTrue(manifest["mandatory"])
 
     def test_rejects_non_increasing_version_code(self):
         with self.assertRaises(ReleaseValidationError):

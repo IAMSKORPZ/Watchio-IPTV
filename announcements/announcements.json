@@ -33,6 +33,20 @@
       "enabled": true,
       "dismissible": true,
       "action": null
+    },
+    {
+      "id": "watchio-v0-1-8-required-update-2026-12-05",
+      "title": "Watchio Update Available 🚀",
+      "body": "A new Watchio update is now available.\n\nThis update includes important stability improvements, fixes to Backup & Restore, and improved playback recovery.\n\nThis is a required update and must be installed to continue using the latest version of Watchio.\n\nThanks for using Watchio ❤️",
+      "publishedAt": "2026-12-05T00:00:00Z",
+      "type": "UPDATE",
+      "priority": "CRITICAL",
+      "enabled": true,
+      "dismissible": false,
+      "action": {
+        "type": "OPEN_UPDATER",
+        "label": "UPDATE NOW"
+      }
     }
   ]
 }

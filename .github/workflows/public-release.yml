@@ -24,6 +24,11 @@ on:
         required: true
         default: true
         type: boolean
+      mandatory:
+        description: "Require users on older versions to install this update"
+        required: true
+        default: false
+        type: boolean
 
 concurrency:
   group: watchio-public-release
@@ -122,6 +127,10 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/watchio-public-release"
           printf '%s\n' "$WATCHIO_RELEASE_NOTES" > "$RUNNER_TEMP/release-notes.txt"
+          MANDATORY_ARG=()
+          if [[ '${{ inputs.mandatory }}' == 'true' ]]; then
+            MANDATORY_ARG+=(--mandatory)
+          fi
           python native-android/testing/release/prepare_release.py \
             --base-manifest native-android/update/stable.json \
             --apk native-android/app/build/outputs/apk/release/app-release.apk \
@@ -129,7 +138,8 @@ jobs:
             --version-name "$WATCHIO_VERSION_NAME" \
             --version-code "$WATCHIO_VERSION_CODE" \
             --source-sha "$WATCHIO_SOURCE_SHA" \
-            --release-notes-file "$RUNNER_TEMP/release-notes.txt"
+            --release-notes-file "$RUNNER_TEMP/release-notes.txt" \
+            "${MANDATORY_ARG[@]}"
           test -s "$RUNNER_TEMP/watchio-public-release/Watchio-IPTV.apk"
           test -s "$RUNNER_TEMP/watchio-public-release/stable.json"
           (cd "$RUNNER_TEMP/watchio-public-release" && sha256sum --check SHA256SUMS.txt)
