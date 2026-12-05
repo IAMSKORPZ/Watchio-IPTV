@@ -1,24 +1,23 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "versionCode": 20,
-  "versionName": "0.1.7",
+  "versionCode": 21,
+  "versionName": "0.1.8",
   "minimumSupportedVersionCode": 1,
-  "mandatory": false,
-  "publishedAt": "2026-10-11T18:22:49Z",
+  "mandatory": true,
+  "publishedAt": "2026-12-05T18:35:00.810946Z",
   "releaseNotes": [
-    "Unified Search V3 across Live TV, Movies, Series and Global Search.",
-    "Improved search relevance, full-catalogue coverage, navigation and background preparation.",
-    "Added Sports V2 fixture, channel-matching and match-reminder improvements.",
-    "Redesigned the Announcements inbox with archive and restore support.",
-    "Fixed TV and Firestick login keyboard dismissal, focus and remote navigation.",
-    "Improved Xtream, DNS and M3U login keyboard handling.",
-    "General stability and usability improvements."
+    "Improved Backup & Restore reliability",
+    "Fixed Backup screen crashes on Android phones",
+    "Fixed restore file selection and password-protected restores",
+    "Improved playback recovery for interrupted streams",
+    "Improved handling of unavailable or missing stream segments",
+    "General stability and reliability improvements"
   ],
-  "githubRelease": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/tag/v0.1.7",
+  "githubRelease": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/tag/v0.1.8",
   "apk": {
     "fileName": "Watchio-IPTV.apk",
-    "downloadUrl": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/download/v0.1.7/Watchio-IPTV.apk",
-    "sha256": "89D086CCACF9230FC26AD7AF001F0C8A392B3D6CA17B3BD1D707C391BC7521B9"
+    "downloadUrl": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/download/v0.1.8/Watchio-IPTV.apk",
+    "sha256": "A0CC234C661BFEC3E06F9DAB7458F3F73EE7F2AE92ACD0A233BA1B298B525AB3"
   }
 }
