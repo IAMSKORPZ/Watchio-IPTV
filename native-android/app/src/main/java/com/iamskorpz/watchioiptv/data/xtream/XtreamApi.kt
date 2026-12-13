@@ -1,5 +1,7 @@
 package com.iamskorpz.watchioiptv.data.xtream
 
+import okhttp3.ResponseBody
+import retrofit2.http.Streaming
 import retrofit2.http.GET
 import retrofit2.http.Query
 
@@ -11,39 +13,44 @@ interface XtreamApi {
     ): XtreamPlayerInfoResponseDto
 
     @GET("player_api.php")
+    @Streaming
     suspend fun liveCategories(
         @Query("username") username: String,
         @Query("password") password: String,
         @Query("action") action: String = "get_live_categories",
-    ): List<XtreamCategoryDto>
+    ): ResponseBody
 
     @GET("player_api.php")
+    @Streaming
     suspend fun vodCategories(
         @Query("username") username: String,
         @Query("password") password: String,
         @Query("action") action: String = "get_vod_categories",
-    ): List<XtreamCategoryDto>
+    ): ResponseBody
 
     @GET("player_api.php")
+    @Streaming
     suspend fun seriesCategories(
         @Query("username") username: String,
         @Query("password") password: String,
         @Query("action") action: String = "get_series_categories",
-    ): List<XtreamCategoryDto>
+    ): ResponseBody
 
     @GET("player_api.php")
+    @Streaming
     suspend fun liveStreams(
         @Query("username") username: String,
         @Query("password") password: String,
         @Query("action") action: String = "get_live_streams",
-    ): List<XtreamLiveStreamDto>
+    ): ResponseBody
 
     @GET("player_api.php")
+    @Streaming
     suspend fun vodStreams(
         @Query("username") username: String,
         @Query("password") password: String,
         @Query("action") action: String = "get_vod_streams",
-    ): List<XtreamVodStreamDto>
+    ): ResponseBody
 
     @GET("player_api.php")
     suspend fun vodInfo(
@@ -54,11 +61,12 @@ interface XtreamApi {
     ): XtreamVodInfoResponseDto
 
     @GET("player_api.php")
+    @Streaming
     suspend fun series(
         @Query("username") username: String,
         @Query("password") password: String,
         @Query("action") action: String = "get_series",
-    ): List<XtreamSeriesDto>
+    ): ResponseBody
 
     @GET("player_api.php")
     suspend fun seriesInfo(

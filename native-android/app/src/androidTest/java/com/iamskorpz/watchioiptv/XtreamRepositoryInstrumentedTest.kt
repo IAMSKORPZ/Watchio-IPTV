@@ -11,6 +11,7 @@ import com.iamskorpz.watchioiptv.core.security.ProviderCredentialStore
 import com.iamskorpz.watchioiptv.core.security.SecretStore
 import com.iamskorpz.watchioiptv.core.util.WatchioClock
 import com.iamskorpz.watchioiptv.data.RoomProviderRepository
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import com.iamskorpz.watchioiptv.data.xtream.XtreamCredentialsInput
 import com.iamskorpz.watchioiptv.data.xtream.CatalogSyncKey
 import com.iamskorpz.watchioiptv.data.xtream.CatalogSyncState
@@ -46,6 +47,7 @@ class XtreamRepositoryInstrumentedTest {
     private lateinit var credentialStore: ProviderCredentialStore
     private lateinit var settings: FakeSettingsRepository
     private lateinit var repository: XtreamRepository
+    private lateinit var searchGeneration: SearchCatalogGeneration
 
     @Before
     fun setup() {
@@ -58,7 +60,9 @@ class XtreamRepositoryInstrumentedTest {
         secretStore = InMemorySecretStore()
         credentialStore = ProviderCredentialStore(secretStore)
         settings = FakeSettingsRepository()
+        searchGeneration = SearchCatalogGeneration()
         repository = XtreamRepository(
+            searchGeneration = searchGeneration,
             database = database,
             credentialStore = credentialStore,
             settingsRepository = settings,
@@ -95,6 +99,22 @@ class XtreamRepositoryInstrumentedTest {
         assertEquals(1, refresh.liveCount)
         assertEquals(1, database.liveStreamDao().countByProvider(result.providerId.value))
         assertEquals(2, database.seriesDao().countByProvider(result.providerId.value))
+    }
+
+    @Test
+    fun sectionRefreshPublishesCommittedIdsForCompactSearch() = runBlocking {
+        enqueueSuccessfulCatalog(live = 2, movies = 1, series = 1)
+        val provider = repository.addProvider(input()).providerId
+        val before = database.liveStreamDao().getByProvider(provider.value).map { it.streamId }.toSet()
+        val revision = searchGeneration.idleRevision()
+        server.enqueue(json("""{"user_info":{"auth":1,"status":"Active"}}"""))
+        server.enqueue(json("""[{"category_id":"1","category_name":"Live"}]"""))
+        server.enqueue(json("""[{"stream_id":"new","name":"Replacement","category_id":"1"}]"""))
+        repository.refreshLive(provider)
+        val committed = searchGeneration.completeChange(revision, searchGeneration.idleRevision())
+        assertEquals(provider, committed?.provider)
+        assertEquals(before + "new", committed?.ids)
+        assertEquals(listOf("new"), database.liveStreamDao().getByProvider(provider.value).map { it.streamId })
     }
 
     @Test

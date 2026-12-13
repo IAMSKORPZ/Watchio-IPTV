@@ -21,23 +21,27 @@ class SearchCatalogGeneration {
 
     suspend fun <T> mutate(block: suspend () -> T): T = mutate(null, block)
 
-    internal suspend fun <T> mutate(change: SearchCatalogueDelta?, block: suspend () -> T): T {
+    internal suspend fun <T> mutate(change: SearchCatalogueDelta?, block: suspend () -> T): T =
+        mutateTracking({ change }, block)
+
+    internal suspend fun <T> mutateTracking(delta: (T) -> SearchCatalogueDelta?, block: suspend () -> T): T {
         val before = synchronized(lock) {
             val value = state.value
             committed = null
             state.value = State(value.revision + 1, value.writers + 1)
             value
         }
-        var succeeded = false
+        var change: SearchCatalogueDelta? = null
         try {
-            return block().also { succeeded = true }
+            return block().also { change = delta(it) }
         } finally {
             synchronized(lock) {
                 val value = state.value
                 val next = State(value.revision + 1, value.writers - 1)
-                committed = if (succeeded && change != null && before.writers == 0 &&
+                val committedChange = change
+                committed = if (committedChange != null && before.writers == 0 &&
                     value.revision == before.revision + 1 && next.writers == 0) {
-                    CommittedDelta(before.revision, next.revision, change)
+                    CommittedDelta(before.revision, next.revision, committedChange)
                 } else null
                 state.value = next
             }

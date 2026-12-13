@@ -4,6 +4,7 @@ import com.iamskorpz.watchioiptv.domain.model.ContentType
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.PushbackInputStream
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 
@@ -20,8 +21,11 @@ class M3uParser(
         var count = 0
         val currentMeta = mutableMapOf<String, String?>()
         var currentName: String? = null
+        var pendingItem = false
+        var previousTitle: String? = null
+        var previousMeta: Map<String, String?>? = null
 
-        BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
+        playlistReader(inputStream).use { reader ->
             while (true) {
                 coroutineContext.ensureActive()
                 val raw = reader.readLine() ?: break
@@ -29,11 +33,9 @@ class M3uParser(
                 when {
                     line.startsWith("#EXTM3U", ignoreCase = true) -> {
                         onM3uHeader()
-                        firstNonBlank(
-                            extractAttribute(line, "url-tvg"),
-                            extractAttribute(line, "x-tvg-url"),
-                            extractAttribute(line, "tvg-url"),
-                        )?.let { onHeaderEpgUrl(it) }
+                        val attributes = readAttributes(line)
+                        firstNonBlank(attributes["url-tvg"], attributes["x-tvg-url"], attributes["tvg-url"])
+                            ?.let { onHeaderEpgUrl(it) }
                     }
                     line.startsWith("#EXT-X-TARGETDURATION", ignoreCase = true) ||
                         line.startsWith("#EXT-X-MEDIA-SEQUENCE", ignoreCase = true) ||
@@ -41,52 +43,50 @@ class M3uParser(
                         throw IllegalArgumentException("HLS media playlist is not an M3U channel list.")
                     }
                     line.startsWith("#EXTINF", ignoreCase = true) -> {
-                        val comma = line.indexOf(',')
+                        val comma = metadataEnd(line)
+                        val oldComma = line.indexOf(',')
+                        previousTitle = if (oldComma >= 0 && oldComma < comma) line.substring(oldComma + 1).trim() else null
+                        previousMeta = previousTitle?.let { readAttributes(line.substring(0, oldComma)) }
                         val metadataPart = if (comma >= 0) line.substring(0, comma) else line
-                        currentName = if (comma >= 0) line.substring(comma + 1).trim().takeIf { it.isNotBlank() } else null
+                        currentName = if (comma >= 0) line.substring(comma + 1).trim().takeIf(String::isNotBlank) else null
                         currentMeta.clear()
-                        currentMeta["tvg-id"] = extractAttribute(metadataPart, "tvg-id")
-                        currentMeta["tvg-name"] = extractAttribute(metadataPart, "tvg-name")
-                        currentMeta["tvg-logo"] = extractAttribute(metadataPart, "tvg-logo")
-                        currentMeta["tvg-url"] = extractAttribute(metadataPart, "tvg-url")
-                        currentMeta["tvg-rec"] = extractAttribute(metadataPart, "tvg-rec")
-                        currentMeta["tvg-shift"] = firstNonBlank(
-                            extractAttribute(metadataPart, "tvg-shift"),
-                            extractAttribute(metadataPart, "timeshift"),
-                        )
-                        currentMeta["group-title"] = extractAttribute(metadataPart, "group-title")
-                        currentMeta["user-agent"] = extractAttribute(metadataPart, "user-agent")
-                        currentMeta["http-user-agent"] = extractAttribute(metadataPart, "http-user-agent")
-                        currentMeta["referrer"] = firstNonBlank(
-                            extractAttribute(metadataPart, "referrer"),
-                            extractAttribute(metadataPart, "http-referrer"),
-                        )
-                        currentMeta["catchup"] = extractAttribute(metadataPart, "catchup")
-                        currentMeta["catchup-source"] = extractAttribute(metadataPart, "catchup-source")
-                        currentMeta["catchup-days"] = extractAttribute(metadataPart, "catchup-days")
-                        currentMeta["tvg-chno"] = firstNonBlank(
-                            extractAttribute(metadataPart, "tvg-chno"),
-                            extractAttribute(metadataPart, "channel-number"),
-                        )
+                        readAttributes(metadataPart, currentMeta)
+                        pendingItem = true
                     }
                     line.startsWith("#EXTGRP:", ignoreCase = true) -> {
-                        currentMeta["group-name"] = line.substringAfter(':').trim().takeIf { it.isNotBlank() }
+                        currentMeta["group-name"] = line.substringAfter(':').trim().takeIf(String::isNotBlank)
+                        pendingItem = true
                     }
                     line.isBlank() || line.startsWith("#") -> Unit
-                    currentMeta.isNotEmpty() || currentName != null -> {
+                    pendingItem -> {
+                        pendingItem = false
                         val url = line
                         val name = firstNonBlank(
                             currentName,
                             currentMeta["tvg-name"],
                             currentMeta["tvg-id"],
                             filenameFromUrl(url),
-                        ) ?: return@use
+                        )
+                        if (name == null) {
+                            currentMeta.clear()
+                            currentName = null
+                            continue
+                        }
                         val groupTitle = firstNonBlank(
                             currentMeta["group-title"],
                             currentMeta["group-name"],
                             FALLBACK_GROUP,
                         ) ?: FALLBACK_GROUP
-                        val contentType = classifier.classify(url, name)
+                        val older = previousMeta
+                        val previousIdentity = older?.let {
+                            M3uIdentity(
+                                firstNonBlank(previousTitle, it["tvg-name"], it["tvg-id"], filenameFromUrl(url)) ?: name,
+                                firstNonBlank(it["group-title"], currentMeta["group-name"], FALLBACK_GROUP) ?: FALLBACK_GROUP,
+                                it["tvg-id"],
+                            )
+                        }
+                        // Identity and classification used the pre-existing splitter on these records.
+                        val contentType = classifier.classify(url, previousIdentity?.name ?: name)
                         val series = seriesParser.parse(name)
                         onItem(
                             ParsedM3uItem(
@@ -97,21 +97,22 @@ class M3uParser(
                                 tvgLogo = currentMeta["tvg-logo"],
                                 tvgUrl = currentMeta["tvg-url"],
                                 tvgRec = currentMeta["tvg-rec"],
-                                tvgShift = currentMeta["tvg-shift"],
+                                tvgShift = firstNonBlank(currentMeta["tvg-shift"], currentMeta["timeshift"]),
                                 groupTitle = groupTitle,
                                 groupName = currentMeta["group-name"],
                                 userAgent = firstNonBlank(currentMeta["user-agent"], currentMeta["http-user-agent"]),
-                                referrer = currentMeta["referrer"],
+                                referrer = firstNonBlank(currentMeta["referrer"], currentMeta["http-referrer"]),
                                 catchupType = currentMeta["catchup"],
                                 catchupSource = currentMeta["catchup-source"],
                                 catchupDays = currentMeta["catchup-days"]?.toIntOrNull(),
-                                timeshiftHours = currentMeta["tvg-shift"]?.toDoubleOrNull(),
-                                channelNumber = currentMeta["tvg-chno"],
+                                timeshiftHours = firstNonBlank(currentMeta["tvg-shift"], currentMeta["timeshift"])?.toDoubleOrNull(),
+                                channelNumber = firstNonBlank(currentMeta["tvg-chno"], currentMeta["channel-number"]),
                                 contentType = contentType,
                                 seriesName = series?.name,
                                 seasonNumber = series?.seasonNumber,
                                 episodeNumber = series?.episodeNumber,
                                 playlistOrder = count,
+                                previousIdentity = previousIdentity,
                             ),
                         )
                         count += 1
@@ -124,26 +125,73 @@ class M3uParser(
         return count
     }
 
-    fun extractAttribute(line: String, attribute: String): String? {
-        val regex = Regex(
-            "\\b${Regex.escape(attribute)}\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s,]+))",
-            RegexOption.IGNORE_CASE,
-        )
-        val match = regex.find(line) ?: return null
-        return (match.groups[2]?.value ?: match.groups[3]?.value ?: match.groups[4]?.value)
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
+    private fun playlistReader(input: InputStream): BufferedReader {
+        val stream = PushbackInputStream(input, 3)
+        val prefix = ByteArray(3)
+        var length = 0
+        while (length < prefix.size) {
+            val next = stream.read()
+            if (next < 0) break
+            prefix[length++] = next.toByte()
+        }
+        fun matches(vararg bytes: Int) = length >= bytes.size &&
+            bytes.indices.all { (prefix[it].toInt() and 255) == bytes[it] }
+        val (charset, skip) = when {
+            matches(0xef, 0xbb, 0xbf) -> Charsets.UTF_8 to 3
+            matches(0xff, 0xfe) -> Charsets.UTF_16LE to 2
+            matches(0xfe, 0xff) -> Charsets.UTF_16BE to 2
+            else -> Charsets.UTF_8 to 0
+        }
+        stream.unread(prefix, skip, length - skip)
+        return BufferedReader(InputStreamReader(stream, charset))
+    }
+
+    fun extractAttribute(line: String, attribute: String): String? =
+        readAttributes(line)[attribute.lowercase()]
+
+    private fun readAttributes(
+        line: String,
+        destination: MutableMap<String, String?> = LinkedHashMap(),
+    ): Map<String, String?> {
+        for (match in attributePattern.findAll(line)) {
+            val key = match.groupValues[1].lowercase()
+            if (!destination.containsKey(key)) {
+                destination[key] = (match.groups[2]?.value ?: match.groups[3]?.value ?: match.groups[4]?.value)
+                    ?.trim()?.takeIf(String::isNotBlank)
+            }
+        }
+        return destination
+    }
+
+    private fun metadataEnd(line: String): Int {
+        var quote: Char? = null
+        var awaitingValue = false
+        for ((index, character) in line.withIndex()) {
+            if (quote != null) {
+                if (character == quote) quote = null
+            } else if (character == ',') {
+                return index
+            } else if (character == '=') {
+                awaitingValue = true
+            } else if (awaitingValue && !character.isWhitespace()) {
+                if (character == '"' || character == '\'') quote = character
+                awaitingValue = false
+            }
+        }
+        return -1
     }
 
     companion object {
+        private val attributePattern = Regex("""(?:^|\s)([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
+
         const val FALLBACK_GROUP = "Diğer"
 
         fun firstNonBlank(vararg values: String?): String? =
             values.firstNotNullOfOrNull { it?.trim()?.takeIf(String::isNotBlank) }
 
         fun filenameFromUrl(url: String): String? {
-            val path = url.split('#', '?').firstOrNull().orEmpty()
-            return path.split('/').lastOrNull { it.isNotBlank() }?.trim()
+            val path = url.substringBefore('#').substringBefore('?').trimEnd('/')
+            return path.substringAfterLast('/').trim().takeIf(String::isNotBlank)
         }
     }
 }

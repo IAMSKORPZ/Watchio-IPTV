@@ -2,6 +2,10 @@ package com.iamskorpz.watchioiptv.data.xtream
 
 import androidx.room.withTransaction
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
+import com.iamskorpz.watchioiptv.core.database.ProviderEntity
+import com.iamskorpz.watchioiptv.core.database.CatalogueRowChanges
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogueDelta
 import com.iamskorpz.watchioiptv.core.database.toDomain
 import com.iamskorpz.watchioiptv.core.database.toEntity
 import com.iamskorpz.watchioiptv.core.diagnostics.QuickLoginBootstrapTrace
@@ -51,6 +55,7 @@ class XtreamRepository(
     private val backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val endpointManager: WatchioEndpointManager? = null,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> database.withTransaction { block() } },
+    private val searchGeneration: SearchCatalogGeneration? = null,
 ) {
     var onLiveUpdated: ((ProviderId) -> Unit)? = null
     var onMoviesUpdated: ((ProviderId) -> Unit)? = null
@@ -237,31 +242,31 @@ class XtreamRepository(
         val baselineRefreshAt = provider.lastRefreshAtEpochMs
         when (contentType) {
             ContentType.Live -> {
-                val categories = api.liveCategories(credentials.username, credentials.password)
-                    .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
-                val live = api.liveStreams(credentials.username, credentials.password)
-                    .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, index) }
+                val categories = readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.liveCategories(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
+                val live = readXtreamCatalogue(XtreamLiveStreamDto.serializer(), { api.liveStreams(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, index) }
                 val existingCount = database.liveStreamDao().countByProvider(providerId.value)
                 if (live.isEmpty() && existingCount > 0) {
                     throw EmptyCatalogResponseException("Provider returned an empty Live TV catalogue while cached content exists.")
                 }
                 var changed = false
-                runInTransaction {
+                publishSection(providerId, ContentType.Live) {
+                    val current = requireCatalogueProvider(providerId, serverUrl)
                     val catChanged = database.categoryDao().replaceCategoriesWithDiff(
                         providerId.value,
                         ContentType.Live.persisted,
                         categories.map { it.toEntity() },
                     )
-                    val streamsChanged = database.liveStreamDao().replaceLiveStreamsWithDiff(
+                    val streamsChanged = database.liveStreamDao().replaceLiveStreamsTracked(
                         providerId.value,
                         live.map { it.toEntity(now) },
                     )
-                    changed = catChanged || streamsChanged
+                    changed = catChanged || streamsChanged.changed
                     database.providerDao().upsert(
-                        provider.copy(updatedAtEpochMs = now, lastRefreshAtEpochMs = now).toDomain().toEntity(),
+                        current.copy(updatedAtEpochMs = now, lastRefreshAtEpochMs = now),
                     )
+                    streamsChanged
                 }
-                onLiveUpdated?.invoke(providerId)
+                if (changed) onLiveUpdated?.invoke(providerId)
                 preserveBaselineForOtherSections(providerId, ContentType.Live, baselineRefreshAt)
                 settingsRepository.setSectionRefreshEpochMs(providerId, ContentType.Live, now)
                 return XtreamImportState.Success(
@@ -273,31 +278,31 @@ class XtreamRepository(
                 )
             }
             ContentType.Movie -> {
-                val categories = api.vodCategories(credentials.username, credentials.password)
-                    .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, ContentType.Movie, index) }
-                val movies = api.vodStreams(credentials.username, credentials.password)
-                    .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, index) }
+                val categories = readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.vodCategories(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, ContentType.Movie, index) }
+                val movies = readXtreamCatalogue(XtreamVodStreamDto.serializer(), { api.vodStreams(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, index) }
                 val existingCount = database.vodDao().countByProvider(providerId.value)
                 if (movies.isEmpty() && existingCount > 0) {
                     throw EmptyCatalogResponseException("Provider returned an empty Movies catalogue while cached content exists.")
                 }
                 var changed = false
-                runInTransaction {
+                publishSection(providerId, ContentType.Movie) {
+                    val current = requireCatalogueProvider(providerId, serverUrl)
                     val catChanged = database.categoryDao().replaceCategoriesWithDiff(
                         providerId.value,
                         ContentType.Movie.persisted,
                         categories.map { it.toEntity() },
                     )
-                    val moviesChanged = database.vodDao().replaceMoviesWithDiff(
+                    val moviesChanged = database.vodDao().replaceMoviesTracked(
                         providerId.value,
                         movies.map { it.toEntity(now) },
                     )
-                    changed = catChanged || moviesChanged
+                    changed = catChanged || moviesChanged.changed
                     database.providerDao().upsert(
-                        provider.copy(updatedAtEpochMs = now, lastRefreshAtEpochMs = now).toDomain().toEntity(),
+                        current.copy(updatedAtEpochMs = now, lastRefreshAtEpochMs = now),
                     )
+                    moviesChanged
                 }
-                onMoviesUpdated?.invoke(providerId)
+                if (changed) onMoviesUpdated?.invoke(providerId)
                 preserveBaselineForOtherSections(providerId, ContentType.Movie, baselineRefreshAt)
                 settingsRepository.setSectionRefreshEpochMs(providerId, ContentType.Movie, now)
                 return XtreamImportState.Success(
@@ -309,10 +314,8 @@ class XtreamRepository(
                 )
             }
             ContentType.Series -> {
-                val categories = api.seriesCategories(credentials.username, credentials.password)
-                    .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, ContentType.Series, index) }
-                val series = api.series(credentials.username, credentials.password)
-                    .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, index) }
+                val categories = readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.seriesCategories(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, ContentType.Series, index) }
+                val series = readXtreamCatalogue(XtreamSeriesDto.serializer(), { api.series(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, index) }
                 val existingCount = database.seriesDao().countByProvider(providerId.value)
                 if (series.isEmpty() && existingCount > 0) {
                     throw EmptyCatalogResponseException("Provider returned an empty Series catalogue while cached content exists.")
@@ -322,6 +325,7 @@ class XtreamRepository(
                 }.toMap()
                 var changed = false
                 runInTransaction {
+                    val current = requireCatalogueProvider(providerId, serverUrl)
                     val catChanged = database.categoryDao().replaceCategoriesWithDiff(
                         providerId.value,
                         ContentType.Series.persisted,
@@ -334,7 +338,7 @@ class XtreamRepository(
                     )
                     changed = catChanged || seriesChanged
                     database.providerDao().upsert(
-                        provider.copy(updatedAtEpochMs = now, lastRefreshAtEpochMs = now).toDomain().toEntity(),
+                        current.copy(updatedAtEpochMs = now, lastRefreshAtEpochMs = now),
                     )
                 }
                 onSeriesUpdated?.invoke(providerId)
@@ -365,6 +369,30 @@ class XtreamRepository(
         }
     }
 
+    private suspend fun publishSection(
+        providerId: ProviderId,
+        type: ContentType,
+        block: suspend () -> CatalogueRowChanges,
+    ) {
+        val generation = searchGeneration
+        if (generation == null) {
+            runInTransaction { block() }
+        } else {
+            generation.mutateTracking(
+                delta = { changes ->
+                    changes.completeIds?.let { SearchCatalogueDelta(providerId, type, it) }
+                },
+            ) { database.withTransaction { block() } }
+        }
+    }
+
+    private suspend fun requireCatalogueProvider(providerId: ProviderId, serverUrl: String? = null): ProviderEntity {
+        val current = database.providerDao().findById(providerId.value)
+        check(current != null && current.type == ProviderType.Xtream.persisted &&
+            (serverUrl == null || current.serverUrl == serverUrl)) { "Provider changed during catalogue refresh." }
+        return current
+    }
+
     private suspend fun importProvider(
         providerId: ProviderId,
         displayName: String,
@@ -393,13 +421,15 @@ class XtreamRepository(
             updateImportState(XtreamImportState.Importing(stage, displayName))
             started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_live_sync_started")
-            val liveCategories = timedRequest("live_categories") { api.liveCategories(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
+            val liveCategories = timedRequest("live_categories") {
+                readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.liveCategories(username, password) }) { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
+            }
 
             stage = XtreamImportStage.LoadingLiveStreams
             updateImportState(XtreamImportState.Importing(stage, displayName))
-            val live = timedRequest("live_streams") { api.liveStreams(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, index) }
+            val live = timedRequest("live_streams") {
+                readXtreamCatalogue(XtreamLiveStreamDto.serializer(), { api.liveStreams(username, password) }) { index, dto -> dto.toDomain(providerId, index) }
+            }
             updateImportState(XtreamImportState.Importing(stage, displayName, liveCount = live.size))
             QuickLoginBootstrapTrace.mark("quicklogin_live_sync_completed", started, "category_count=${liveCategories.size} item_count=${live.size}")
 
@@ -407,13 +437,15 @@ class XtreamRepository(
             updateImportState(XtreamImportState.Importing(stage, displayName, liveCount = live.size))
             started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_movies_sync_started")
-            val vodCategories = timedRequest("vod_categories") { api.vodCategories(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, ContentType.Movie, index) }
+            val vodCategories = timedRequest("vod_categories") {
+                readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.vodCategories(username, password) }) { index, dto -> dto.toDomain(providerId, ContentType.Movie, index) }
+            }
 
             stage = XtreamImportStage.LoadingVodStreams
             updateImportState(XtreamImportState.Importing(stage, displayName, liveCount = live.size))
-            val movies = timedRequest("vod_streams") { api.vodStreams(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, index) }
+            val movies = timedRequest("vod_streams") {
+                readXtreamCatalogue(XtreamVodStreamDto.serializer(), { api.vodStreams(username, password) }) { index, dto -> dto.toDomain(providerId, index) }
+            }
             updateImportState(XtreamImportState.Importing(stage, displayName, live.size, movies.size))
             QuickLoginBootstrapTrace.mark("quicklogin_movies_sync_completed", started, "category_count=${vodCategories.size} item_count=${movies.size}")
 
@@ -421,13 +453,15 @@ class XtreamRepository(
             updateImportState(XtreamImportState.Importing(stage, displayName, live.size, movies.size))
             started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_series_sync_started")
-            val seriesCategories = timedRequest("series_categories") { api.seriesCategories(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, ContentType.Series, index) }
+            val seriesCategories = timedRequest("series_categories") {
+                readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.seriesCategories(username, password) }) { index, dto -> dto.toDomain(providerId, ContentType.Series, index) }
+            }
 
             stage = XtreamImportStage.LoadingSeries
             updateImportState(XtreamImportState.Importing(stage, displayName, live.size, movies.size))
-            val series = timedRequest("series_list") { api.series(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, index) }
+            val series = timedRequest("series_list") {
+                readXtreamCatalogue(XtreamSeriesDto.serializer(), { api.series(username, password) }) { index, dto -> dto.toDomain(providerId, index) }
+            }
             QuickLoginBootstrapTrace.mark("quicklogin_series_sync_completed", started, "category_count=${seriesCategories.size} item_count=${series.size}")
 
             if (!saveProviderBeforeImport) {
@@ -476,7 +510,11 @@ class XtreamRepository(
             started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_provider_save_started")
             runInTransaction {
-                timedRoom("provider_upsert", 1) { database.providerDao().upsert(provider.toEntity()) }
+                timedRoom("provider_upsert", 1) {
+                    val next = if (saveProviderBeforeImport) provider.toEntity() else
+                        requireCatalogueProvider(providerId, serverUrl).copy(updatedAtEpochMs = now, lastRefreshAtEpochMs = now)
+                    database.providerDao().upsert(next)
+                }
                 val liveCatChanged = timedRoom("live_categories_replace", liveCategories.size) {
                     database.categoryDao().replaceCategoriesWithDiff(providerId.value, ContentType.Live.persisted, liveCategories.map { it.toEntity() })
                 }
@@ -579,7 +617,10 @@ class XtreamRepository(
             ?: throw IllegalStateException("Watchio couldn't reach the service configuration. Please try again.")
         val selected = manager.resolve(current) { endpoint -> authenticateEndpoint(endpoint.url, credentials.username, credentials.password) }
         if (selected.endpoint.url != current) {
-            database.providerDao().upsert(provider.copy(serverUrl = selected.endpoint.url, updatedAtEpochMs = clock.nowEpochMs()).toEntity())
+            runInTransaction {
+                val currentRow = requireCatalogueProvider(provider.id, current)
+                database.providerDao().upsert(currentRow.copy(serverUrl = selected.endpoint.url, updatedAtEpochMs = clock.nowEpochMs()))
+            }
         }
         return selected.endpoint.url to selected.value
     }
@@ -687,10 +728,12 @@ class XtreamRepository(
 
             started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_live_sync_started")
-            val liveCategories = timedRequest("live_categories") { api.liveCategories(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
-            val live = timedRequest("live_streams") { api.liveStreams(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, index) }
+            val liveCategories = timedRequest("live_categories") {
+                readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.liveCategories(username, password) }) { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
+            }
+            val live = timedRequest("live_streams") {
+                readXtreamCatalogue(XtreamLiveStreamDto.serializer(), { api.liveStreams(username, password) }) { index, dto -> dto.toDomain(providerId, index) }
+            }
             val existingLiveCount = database.liveStreamDao().countByProvider(providerId.value)
             if (live.isEmpty() && existingLiveCount > 0) {
                 throw EmptyCatalogResponseException("Provider returned an empty Live TV catalogue while cached content exists.")
@@ -775,10 +818,12 @@ class XtreamRepository(
         val started = traceNow()
         QuickLoginBootstrapTrace.mark("quicklogin_movies_background_started")
         return runCatching {
-            val categories = timedRequest("vod_categories") { api.vodCategories(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, ContentType.Movie, index) }
-            val movies = timedRequest("vod_streams") { api.vodStreams(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, index) }
+            val categories = timedRequest("vod_categories") {
+                readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.vodCategories(username, password) }) { index, dto -> dto.toDomain(providerId, ContentType.Movie, index) }
+            }
+            val movies = timedRequest("vod_streams") {
+                readXtreamCatalogue(XtreamVodStreamDto.serializer(), { api.vodStreams(username, password) }) { index, dto -> dto.toDomain(providerId, index) }
+            }
             val existingCount = database.vodDao().countByProvider(providerId.value)
             if (movies.isEmpty() && existingCount > 0) {
                 throw EmptyCatalogResponseException("Provider returned an empty Movies catalogue while cached content exists.")
@@ -816,10 +861,12 @@ class XtreamRepository(
         val started = traceNow()
         QuickLoginBootstrapTrace.mark("quicklogin_series_background_started")
         return runCatching {
-            val categories = timedRequest("series_categories") { api.seriesCategories(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, ContentType.Series, index) }
-            val series = timedRequest("series_list") { api.series(username, password) }
-                .mapIndexedNotNull { index, dto -> dto.toDomain(providerId, index) }
+            val categories = timedRequest("series_categories") {
+                readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.seriesCategories(username, password) }) { index, dto -> dto.toDomain(providerId, ContentType.Series, index) }
+            }
+            val series = timedRequest("series_list") {
+                readXtreamCatalogue(XtreamSeriesDto.serializer(), { api.series(username, password) }) { index, dto -> dto.toDomain(providerId, index) }
+            }
             val existingCount = database.seriesDao().countByProvider(providerId.value)
             if (series.isEmpty() && existingCount > 0) {
                 throw EmptyCatalogResponseException("Provider returned an empty Series catalogue while cached content exists.")

@@ -78,9 +78,13 @@ class SearchRepository(
     }
 
     fun invalidate(providerId: ProviderId? = null) {
+        clearSnapshot(providerId)
+        generation.invalidate()
+    }
+
+    internal fun clearSnapshot(providerId: ProviderId?) {
         val current = snapshot
         if (providerId == null || current?.second?.providerId == providerId) snapshot = null
-        generation.invalidate()
     }
 
     suspend fun warm(providerId: ProviderId): SearchPhaseResult = searchPhase(

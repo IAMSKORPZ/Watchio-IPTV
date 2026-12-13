@@ -172,6 +172,7 @@ class AppContainer(context: Context) {
         retrofitFactory = networkModule::retrofit,
         runInTransaction = { block -> searchGeneration.mutate { database.withTransaction { block() } } },
         clock = SystemWatchioClock,
+        searchGeneration = searchGeneration,
         endpointManager = endpointManager,
     )
     val m3uRepository = M3uRepository(
@@ -371,28 +372,28 @@ class AppContainer(context: Context) {
 
     init {
         xtreamRepository.onLiveUpdated = {
-            searchRepository.invalidate(it)
+            searchRepository.clearSnapshot(it)
             sportsRepository.invalidateProviderChannelCache(it)
         }
         m3uRepository.onLiveUpdated = {
-            searchRepository.invalidate(it)
+            searchRepository.clearSnapshot(it)
             sportsRepository.invalidateProviderChannelCache(it)
         }
         xtreamRepository.onMoviesUpdated = {
             moviesRepository.invalidateCache(it)
-            searchRepository.invalidate(it)
+            searchRepository.clearSnapshot(it)
         }
         m3uRepository.onMoviesUpdated = {
             moviesRepository.invalidateCache(it)
-            searchRepository.invalidate(it)
+            searchRepository.clearSnapshot(it)
         }
         xtreamRepository.onSeriesUpdated = {
             seriesRepository.invalidateCache(it)
-            searchRepository.invalidate(it)
+            searchRepository.clearSnapshot(it)
         }
         m3uRepository.onSeriesUpdated = {
             seriesRepository.invalidateCache(it)
-            searchRepository.invalidate(it)
+            searchRepository.clearSnapshot(it)
         }
     }
 }

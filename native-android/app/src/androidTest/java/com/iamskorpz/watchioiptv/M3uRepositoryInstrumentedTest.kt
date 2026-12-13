@@ -133,6 +133,35 @@ class M3uRepositoryInstrumentedTest {
         assertEquals(1, repository.counts(providerId).seriesCount)
     }
 
+@Test
+    fun unchangedRefreshKeepsRowsAndPartialRefreshPublishesOnlyTheDelta() = runBlocking {
+        fun livePlaylist(vararg rows: Pair<String, String>) = buildString {
+            appendLine("#EXTM3U")
+            rows.forEach { (name, url) ->
+                appendLine("#EXTINF:-1 tvg-id=\"$name\" group-title=\"News\",$name")
+                appendLine("https://fixture.invalid/live/$url.ts")
+            }
+        }
+        val initial = livePlaylist("First" to "one", "Second" to "two")
+        server.enqueue(playlistResponse(initial))
+        val provider = repository.addUrlProvider(M3uUrlInput("Fixture", server.url("/playlist.m3u").toString()))
+        val dao = database.m3uItemDao()
+        val cached = dao.getFirstByProvider(provider, 10).associateBy { it.name }
+        dao.upsertAll(cached.values.map { it.copy(createdAtEpochMs = 111, updatedAtEpochMs = 222) })
+
+        server.enqueue(playlistResponse(initial))
+        assertTrue(repository.refresh(provider).changedSections.isEmpty())
+        assertEquals(listOf(222L, 222L), dao.getFirstByProvider(provider, 10).map { it.updatedAtEpochMs })
+
+        server.enqueue(playlistResponse(livePlaylist("First" to "rotated", "Third" to "three")))
+        assertEquals(setOf(ContentType.Live), repository.refresh(provider).changedSections)
+        val after = dao.getFirstByProvider(provider, 10).associateBy { it.name }
+        assertEquals(setOf("First", "Third"), after.keys)
+        assertEquals(cached.getValue("First").itemId, after.getValue("First").itemId)
+        assertEquals(111L, after.getValue("First").createdAtEpochMs)
+        assertTrue(after.getValue("First").directUrl.endsWith("/rotated.ts"))
+    }
+
     private fun samplePlaylist(
         urlSuffix: String = "one.ts",
         displayName: String = "Live One",

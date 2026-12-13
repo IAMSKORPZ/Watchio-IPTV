@@ -1188,6 +1188,10 @@ class CatalogRefreshPhase1Test {
             streams.forEach { rows[it.providerId to it.streamId] = it }
         }
 
+        override suspend fun deleteByIds(providerId: String, ids: List<String>) {
+            ids.forEach { rows.remove(providerId to it) }
+        }
+
         override suspend fun deleteByProvider(providerId: String) {
             rows.keys.removeIf { it.first == providerId }
         }
@@ -1223,6 +1227,10 @@ class CatalogRefreshPhase1Test {
         override suspend fun upsertAll(movies: List<VodStreamEntity>) {
             require(movies.size <= SQLITE_MAX_BIND_PARAMS) { "Exceeded SQLITE_MAX_BIND_PARAMS" }
             movies.forEach { rows[it.providerId to it.streamId] = it }
+        }
+
+        override suspend fun deleteByIds(providerId: String, ids: List<String>) {
+            ids.forEach { rows.remove(providerId to it) }
         }
 
         override suspend fun deleteByProvider(providerId: String) {
@@ -1468,6 +1476,33 @@ class CatalogRefreshPhase1Test {
     internal class FakeM3uItemDao : M3uItemDao {
         val rows = LinkedHashMap<Pair<String, String>, M3uItemEntity>()
         val staged = LinkedHashMap<Pair<String, String>, M3uImportItemEntity>()
+
+        override suspend fun deleteAbandonedStaging() { staged.clear() }
+
+        override suspend fun deleteMissingStagedItems(providerId: String, sessionId: String, contentType: String): Int {
+            val ids = staged.values.filter {
+                it.providerId == providerId && it.sessionId == sessionId && it.contentType == contentType
+            }.mapTo(HashSet()) { it.itemId }
+            val before = rows.size
+            rows.values.removeIf { it.providerId == providerId && it.contentType == contentType && it.itemId !in ids }
+            return before - rows.size
+        }
+
+        override suspend fun upsertChangedStagedItems(providerId: String, sessionId: String, contentType: String): Long {
+            var changed = false
+            for (row in staged.values.filter {
+                it.providerId == providerId && it.sessionId == sessionId && it.contentType == contentType
+            }) {
+                val key = row.providerId to row.itemId
+                val existing = rows[key]
+                val incoming = row.toFinalEntity().copy(createdAtEpochMs = existing?.createdAtEpochMs ?: row.createdAtEpochMs)
+                if (existing?.copy(updatedAtEpochMs = incoming.updatedAtEpochMs) != incoming) {
+                    rows[key] = incoming
+                    changed = true
+                }
+            }
+            return if (changed) 1 else -1
+        }
 
         override suspend fun upsertAll(items: List<M3uItemEntity>) {
             items.forEach { rows[it.providerId to it.itemId] = it }

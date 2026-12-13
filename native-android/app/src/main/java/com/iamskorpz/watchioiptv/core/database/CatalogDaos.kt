@@ -8,6 +8,59 @@ import kotlinx.coroutines.flow.Flow
 
 const val SQLITE_MAX_BIND_PARAMS = 500
 
+data class CatalogueRowChanges(val changed: Boolean, val completeIds: Set<String>?)
+
+private suspend fun <T> applyCatalogueRows(
+    existing: List<T>,
+    incoming: List<T>,
+    id: (T) -> String,
+    merge: (T, T?) -> T,
+    equal: (T, T) -> Boolean,
+    delete: suspend (List<String>) -> Unit,
+    upsert: suspend (List<T>) -> Unit,
+): CatalogueRowChanges {
+    val previous = existing.associateBy(id)
+    val seen = HashSet<String>()
+    val changedIds = LinkedHashSet<String>()
+    var complete = true
+    fun record(key: String) {
+        if (complete && changedIds.add(key) && changedIds.size > 24) {
+            complete = false
+            changedIds.clear()
+        }
+    }
+
+    val pending = ArrayList<T>(SQLITE_MAX_BIND_PARAMS)
+    for (item in incoming) {
+        val key = id(item)
+        val current = previous[key]
+        val merged = merge(item, current)
+        val first = seen.add(key)
+        if (!first || current == null || !equal(current, merged)) {
+            record(key)
+            pending += merged
+            if (pending.size == SQLITE_MAX_BIND_PARAMS) {
+                upsert(pending)
+                pending.clear()
+            }
+        }
+    }
+    if (pending.isNotEmpty()) upsert(pending)
+    // Reserve room for the provider bind argument on top of the list.
+    val removing = ArrayList<String>(SQLITE_MAX_BIND_PARAMS - 1)
+    for (key in previous.keys) {
+        if (key in seen) continue
+        record(key)
+        removing += key
+        if (removing.size == SQLITE_MAX_BIND_PARAMS - 1) {
+            delete(removing)
+            removing.clear()
+        }
+    }
+    if (removing.isNotEmpty()) delete(removing)
+    return CatalogueRowChanges(!complete || changedIds.isNotEmpty(), changedIds.takeIf { complete })
+}
+
 @Dao
 interface CategoryDao {
     @Upsert
@@ -56,6 +109,9 @@ interface LiveStreamDao {
     @Query("DELETE FROM live_streams WHERE providerId = :providerId")
     suspend fun deleteByProvider(providerId: String)
 
+    @Query("DELETE FROM live_streams WHERE providerId = :providerId AND streamId IN (:ids)")
+    suspend fun deleteByIds(providerId: String, ids: List<String>)
+
     @Query("SELECT * FROM live_streams WHERE providerId = :providerId AND categoryId = :categoryId ORDER BY serverOrder ASC, name ASC")
     suspend fun getByCategory(providerId: String, categoryId: String): List<LiveStreamEntity>
 
@@ -83,32 +139,18 @@ interface LiveStreamDao {
     }
 
     @Transaction
-    suspend fun replaceLiveStreamsWithDiff(providerId: String, streams: List<LiveStreamEntity>): Boolean {
-        val existingById = getByProvider(providerId).associateBy { it.streamId }
-        val changed = existingById.size != streams.size || streams.any { incoming ->
-            val current = existingById[incoming.streamId] ?: return@any true
-            current.copy(createdAtEpochMs = 0L, updatedAtEpochMs = 0L) !=
-                incoming.copy(createdAtEpochMs = 0L, updatedAtEpochMs = 0L)
-        }
-        if (!changed) {
-            return false
-        }
-        val preservedStreams = streams.map { incoming ->
-            val current = existingById[incoming.streamId]
-            if (current != null) {
-                incoming.copy(createdAtEpochMs = current.createdAtEpochMs)
-            } else {
-                incoming
-            }
-        }
-        deleteByProvider(providerId)
-        if (preservedStreams.isNotEmpty()) {
-            preservedStreams.chunked(SQLITE_MAX_BIND_PARAMS).forEach { chunk ->
-                upsertAll(chunk)
-            }
-        }
-        return true
-    }
+    suspend fun replaceLiveStreamsWithDiff(providerId: String, streams: List<LiveStreamEntity>): Boolean =
+        replaceLiveStreamsTracked(providerId, streams).changed
+
+    @Transaction
+    suspend fun replaceLiveStreamsTracked(providerId: String, streams: List<LiveStreamEntity>): CatalogueRowChanges =
+        applyCatalogueRows(
+            getByProvider(providerId), streams, LiveStreamEntity::streamId,
+            merge = { incoming, current -> if (current == null) incoming else incoming.copy(createdAtEpochMs = current.createdAtEpochMs) },
+            equal = { current, incoming -> current.copy(updatedAtEpochMs = incoming.updatedAtEpochMs) == incoming },
+            delete = { deleteByIds(providerId, it) },
+            upsert = { upsertAll(it) },
+        )
 }
 
 @Dao
@@ -118,6 +160,9 @@ interface VodDao {
 
     @Query("DELETE FROM vod_streams WHERE providerId = :providerId")
     suspend fun deleteByProvider(providerId: String)
+
+    @Query("DELETE FROM vod_streams WHERE providerId = :providerId AND streamId IN (:ids)")
+    suspend fun deleteByIds(providerId: String, ids: List<String>)
 
     @Query("SELECT * FROM vod_streams WHERE providerId = :providerId ORDER BY serverOrder ASC, name ASC")
     suspend fun getByProvider(providerId: String): List<VodStreamEntity>
@@ -158,23 +203,18 @@ interface VodDao {
     }
 
     @Transaction
-    suspend fun replaceMoviesWithDiff(providerId: String, movies: List<VodStreamEntity>): Boolean {
-        val existingById = getByProvider(providerId).associateBy { it.streamId }
-        val changed = existingById.size != movies.size || movies.any { incoming ->
-            val current = existingById[incoming.streamId] ?: return@any true
-            current.copy(updatedAtEpochMs = 0L) != incoming.copy(updatedAtEpochMs = 0L)
-        }
-        if (!changed) {
-            return false
-        }
-        deleteByProvider(providerId)
-        if (movies.isNotEmpty()) {
-            movies.chunked(SQLITE_MAX_BIND_PARAMS).forEach { chunk ->
-                upsertAll(chunk)
-            }
-        }
-        return true
-    }
+    suspend fun replaceMoviesWithDiff(providerId: String, movies: List<VodStreamEntity>): Boolean =
+        replaceMoviesTracked(providerId, movies).changed
+
+    @Transaction
+    suspend fun replaceMoviesTracked(providerId: String, movies: List<VodStreamEntity>): CatalogueRowChanges =
+        applyCatalogueRows(
+            getByProvider(providerId), movies, VodStreamEntity::streamId,
+            merge = { incoming, _ -> incoming },
+            equal = { current, incoming -> current.copy(updatedAtEpochMs = incoming.updatedAtEpochMs) == incoming },
+            delete = { deleteByIds(providerId, it) },
+            upsert = { upsertAll(it) },
+        )
 }
 
 @Dao
@@ -495,30 +535,67 @@ interface M3uItemDao {
     @Query("SELECT * FROM m3u_items WHERE providerId = :providerId AND itemId IN (:itemIds)")
     suspend fun getByIds(providerId: String, itemIds: List<String>): List<M3uItemEntity>
 
-    @Transaction
-    suspend fun replaceFromStaging(providerId: String, sessionId: String, batchSize: Int) {
-        deleteByProvider(providerId)
-        var offset = 0
-        while (true) {
-            val batch = getStagedBatch(sessionId, batchSize, offset)
-            if (batch.isEmpty()) break
-            upsertAll(batch.map { it.toFinalEntity() })
-            offset += batch.size
-        }
-        deleteStaged(sessionId)
-    }
+    @Query("""
+        DELETE FROM m3u_items
+        WHERE providerId = :providerId AND contentType = :contentType
+          AND NOT EXISTS (
+            SELECT 1 FROM m3u_import_items AS staged
+            WHERE staged.sessionId = :sessionId AND staged.providerId = :providerId
+              AND staged.contentType = :contentType AND staged.itemId = m3u_items.itemId
+          )
+    """)
+    suspend fun deleteMissingStagedItems(providerId: String, sessionId: String, contentType: String): Int
 
-    @Transaction
-    suspend fun replaceTypeFromStaging(providerId: String, sessionId: String, contentType: String, batchSize: Int) {
-        deleteByProviderAndType(providerId, contentType)
-        var offset = 0
-        while (true) {
-            val batch = getStagedBatchByType(sessionId, contentType, batchSize, offset)
-            if (batch.isEmpty()) break
-            upsertAll(batch.map { it.toFinalEntity() })
-            offset += batch.size
-        }
-    }
+    @Query("""
+        INSERT OR REPLACE INTO m3u_items (
+            providerId, itemId, directUrl, name, normalizedName,
+            tvgId, tvgName, tvgLogo, tvgUrl, tvgRec,
+            tvgShift, groupTitle, groupName, categoryId, userAgent,
+            referrer, catchupType, catchupSource, catchupDays, timeshiftHours,
+            channelNumber, contentType, seriesName, seasonNumber, episodeNumber,
+            playlistOrder, createdAtEpochMs, updatedAtEpochMs
+        )
+        SELECT
+            staged.providerId, staged.itemId, staged.directUrl, staged.name, staged.normalizedName,
+            staged.tvgId, staged.tvgName, staged.tvgLogo, staged.tvgUrl, staged.tvgRec,
+            staged.tvgShift, staged.groupTitle, staged.groupName, staged.categoryId, staged.userAgent,
+            staged.referrer, staged.catchupType, staged.catchupSource, staged.catchupDays, staged.timeshiftHours,
+            staged.channelNumber, staged.contentType, staged.seriesName, staged.seasonNumber, staged.episodeNumber,
+            staged.playlistOrder, COALESCE(existing_row.createdAtEpochMs, staged.createdAtEpochMs), staged.updatedAtEpochMs
+        FROM m3u_import_items AS staged
+        LEFT JOIN m3u_items AS existing_row ON existing_row.providerId = staged.providerId AND existing_row.itemId = staged.itemId
+        WHERE staged.sessionId = :sessionId AND staged.providerId = :providerId AND staged.contentType = :contentType
+          AND (existing_row.itemId IS NULL
+            OR existing_row.directUrl IS NOT staged.directUrl
+            OR existing_row.name IS NOT staged.name
+            OR existing_row.normalizedName IS NOT staged.normalizedName
+            OR existing_row.tvgId IS NOT staged.tvgId
+            OR existing_row.tvgName IS NOT staged.tvgName
+            OR existing_row.tvgLogo IS NOT staged.tvgLogo
+            OR existing_row.tvgUrl IS NOT staged.tvgUrl
+            OR existing_row.tvgRec IS NOT staged.tvgRec
+            OR existing_row.tvgShift IS NOT staged.tvgShift
+            OR existing_row.groupTitle IS NOT staged.groupTitle
+            OR existing_row.groupName IS NOT staged.groupName
+            OR existing_row.categoryId IS NOT staged.categoryId
+            OR existing_row.userAgent IS NOT staged.userAgent
+            OR existing_row.referrer IS NOT staged.referrer
+            OR existing_row.catchupType IS NOT staged.catchupType
+            OR existing_row.catchupSource IS NOT staged.catchupSource
+            OR existing_row.catchupDays IS NOT staged.catchupDays
+            OR existing_row.timeshiftHours IS NOT staged.timeshiftHours
+            OR existing_row.channelNumber IS NOT staged.channelNumber
+            OR existing_row.contentType IS NOT staged.contentType
+            OR existing_row.seriesName IS NOT staged.seriesName
+            OR existing_row.seasonNumber IS NOT staged.seasonNumber
+            OR existing_row.episodeNumber IS NOT staged.episodeNumber
+            OR existing_row.playlistOrder IS NOT staged.playlistOrder
+          )
+    """)
+    suspend fun upsertChangedStagedItems(providerId: String, sessionId: String, contentType: String): Long
+
+    @Query("DELETE FROM m3u_import_items")
+    suspend fun deleteAbandonedStaging()
 }
 
 @Dao

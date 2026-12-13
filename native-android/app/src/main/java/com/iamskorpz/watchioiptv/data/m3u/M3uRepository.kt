@@ -7,6 +7,8 @@ import com.iamskorpz.watchioiptv.core.database.M3uImportItemEntity
 import com.iamskorpz.watchioiptv.core.database.ProviderEntity
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.model.ProviderId
+import com.iamskorpz.watchioiptv.core.network.awaitProviderResponse
+import com.iamskorpz.watchioiptv.core.network.withProviderCancellation
 import com.iamskorpz.watchioiptv.core.security.SensitiveUrlMasker
 import com.iamskorpz.watchioiptv.core.util.TextNormalizer
 import com.iamskorpz.watchioiptv.core.util.WatchioClock
@@ -21,6 +23,9 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +50,8 @@ class M3uRepository(
     var onLiveUpdated: ((ProviderId) -> Unit)? = null
     var onMoviesUpdated: ((ProviderId) -> Unit)? = null
     var onSeriesUpdated: ((ProviderId) -> Unit)? = null
+    private val importMutex = Mutex()
+    private var stagingRecovered = false
     private val _state = MutableStateFlow<M3uImportState>(M3uImportState.Idle)
     val state: StateFlow<M3uImportState> = _state.asStateFlow()
 
@@ -105,30 +112,36 @@ class M3uRepository(
         userAgent: String?,
         createProvider: Boolean,
         replaceTypes: Set<ContentType> = setOf(ContentType.Live, ContentType.Movie, ContentType.Series),
-    ): M3uImportState.Success {
+    ): M3uImportState.Success = importMutex.withLock {
         if (createProvider) {
+            check(database.providerDao().findByTypeAndServer(ProviderType.M3uUrl.persisted, playlistUrl).isEmpty()) {
+                "Provider appears to already exist."
+            }
             _state.value = M3uImportState.Importing(M3uImportStage.OpeningPlaylist)
         }
         val requestBuilder = Request.Builder().url(playlistUrl)
         userAgent?.trim()?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("User-Agent", it) }
-        val response = try {
-            okHttpClient.newCall(requestBuilder.build()).execute()
-        } catch (e: IOException) {
-            fail(M3uImportStage.OpeningPlaylist, "Unable to download playlist.", e, updateState = createProvider)
-        }
-        return response.use {
-            if (!it.isSuccessful) {
-                val rateLimitCause = if (it.code == 429) {
-                    val retryAfter = it.header("Retry-After")?.trim()?.toLongOrNull()
-                    com.iamskorpz.watchioiptv.data.refresh.ProviderRateLimitException(retryAfterSeconds = retryAfter)
-                } else {
-                    null
-                }
-                fail(M3uImportStage.OpeningPlaylist, "Unable to download playlist.", cause = rateLimitCause, updateState = createProvider)
+        val call = okHttpClient.newCall(requestBuilder.build())
+        withProviderCancellation(call::cancel) {
+            val response = try {
+                call.awaitProviderResponse()
+            } catch (e: IOException) {
+                fail(M3uImportStage.OpeningPlaylist, "Unable to download playlist.", e, updateState = createProvider)
             }
-            val body = it.body ?: fail(M3uImportStage.OpeningPlaylist, "Playlist is empty.", updateState = createProvider)
-            body.byteStream().use { stream ->
-                importStream(providerId, displayName, ProviderType.M3uUrl, playlistUrl, stream, createProvider, replaceTypes)
+            response.use {
+                if (!it.isSuccessful) {
+                    val rateLimitCause = if (it.code == 429) {
+                        val retryAfter = it.header("Retry-After")?.trim()?.toLongOrNull()
+                        com.iamskorpz.watchioiptv.data.refresh.ProviderRateLimitException(retryAfterSeconds = retryAfter)
+                    } else {
+                        null
+                    }
+                    fail(M3uImportStage.OpeningPlaylist, "Unable to download playlist.", cause = rateLimitCause, updateState = createProvider)
+                }
+                val body = it.body ?: fail(M3uImportStage.OpeningPlaylist, "Playlist is empty.", updateState = createProvider)
+                body.byteStream().use { stream ->
+                    importStream(providerId, displayName, ProviderType.M3uUrl, playlistUrl, stream, createProvider, replaceTypes)
+                }
             }
         }
     }
@@ -139,13 +152,16 @@ class M3uRepository(
         uri: String,
         createProvider: Boolean,
         replaceTypes: Set<ContentType> = setOf(ContentType.Live, ContentType.Movie, ContentType.Series),
-    ): M3uImportState.Success {
+    ): M3uImportState.Success = importMutex.withLock {
         if (createProvider) {
+            check(database.providerDao().findByTypeAndServer(ProviderType.M3uFile.persisted, uri).isEmpty()) {
+                "Provider appears to already exist."
+            }
             _state.value = M3uImportState.Importing(M3uImportStage.OpeningPlaylist)
         }
         val stream = openLocalInputStream(uri)
             ?: fail(M3uImportStage.OpeningPlaylist, "Playlist file is no longer available. Please select it again.", updateState = createProvider)
-        return stream.use {
+        stream.use {
             importStream(providerId, displayName, ProviderType.M3uFile, uri, it, createProvider, replaceTypes)
         }
     }
@@ -161,6 +177,7 @@ class M3uRepository(
     ): M3uImportState.Success {
         val sessionId = UUID.randomUUID().toString()
         val categoryTracker = LinkedHashMap<String, CategoryEntity>()
+        val categoryKeys = HashMap<Pair<String, String>, String>()
         var live = 0
         var movies = 0
         var series = 0
@@ -189,9 +206,9 @@ class M3uRepository(
                     ContentType.Series -> series += 1
                     ContentType.Episode -> Unit
                 }
-                val categoryId = categoryId(item.contentType, item.groupTitle)
-                categoryTracker.putIfAbsent(
-                    "${item.contentType.persisted}:$categoryId",
+                val groupKey = item.contentType.persisted to item.groupTitle
+                val categoryId = categoryKeys.getOrPut(groupKey) { categoryId(item.contentType, item.groupTitle) }
+                val category = categoryTracker.getOrPut("${item.contentType.persisted}:$categoryId") {
                     CategoryEntity(
                         providerId = providerId,
                         categoryId = categoryId,
@@ -200,9 +217,10 @@ class M3uRepository(
                         parentId = null,
                         contentType = item.contentType.persisted,
                         serverOrder = categoryTracker.size,
-                    ),
-                )
-                stagedBatch += item.toStaged(providerId, sessionId, categoryId, now)
+                    )
+                }
+                if (item.contentType !in replaceTypes) return@parse
+                stagedBatch += item.toStaged(providerId, sessionId, category.categoryId, now)
                 if (stagedBatch.size >= batchSize) {
                     database.m3uItemDao().upsertStaged(stagedBatch.toList())
                     stagedBatch.clear()
@@ -270,33 +288,6 @@ class M3uRepository(
                             enabled = existing.enabled,
                         ),
                     )
-                    for (type in replaceTypes) {
-                        val existingSectionCount = when (type) {
-                            ContentType.Live -> existingCounts.liveCount
-                            ContentType.Movie -> existingCounts.movieCount
-                            ContentType.Series -> existingCounts.seriesCount
-                            ContentType.Episode -> 0
-                        }
-                        val newSectionCount = when (type) {
-                            ContentType.Live -> live
-                            ContentType.Movie -> movies
-                            ContentType.Series -> series
-                            ContentType.Episode -> 0
-                        }
-                        if (existingSectionCount != newSectionCount) {
-                            changedSections += type
-                        } else if (newSectionCount > 0) {
-                            val existingItems = database.m3uItemDao()
-                                .getByProviderAndType(providerId, type.persisted)
-                                .map { it.copy(createdAtEpochMs = 0L, updatedAtEpochMs = 0L) }
-                            val stagedItems = loadStagedByType(sessionId, type.persisted)
-                                .sortedWith(compareBy({ it.playlistOrder }, { it.name }))
-                                .map { it.copy(createdAtEpochMs = 0L, updatedAtEpochMs = 0L) }
-                            if (existingItems != stagedItems) {
-                                changedSections += type
-                            }
-                        }
-                    }
                 }
                 val newCategoriesByType = categoryTracker.values.groupBy { ContentType.fromPersisted(it.contentType) }
                 replaceTypes.forEach { type ->
@@ -309,14 +300,13 @@ class M3uRepository(
                         changedSections += type
                     }
                 }
-                if (replaceTypes.containsAll(listOf(ContentType.Live, ContentType.Movie, ContentType.Series))) {
-                    database.m3uItemDao().replaceFromStaging(providerId, sessionId, batchSize)
-                } else {
-                    replaceTypes.forEach { type ->
-                        database.m3uItemDao().replaceTypeFromStaging(providerId, sessionId, type.persisted, batchSize)
-                    }
-                    database.m3uItemDao().deleteStaged(sessionId)
+                val items = database.m3uItemDao()
+                replaceTypes.forEach { type ->
+                    val removed = items.deleteMissingStagedItems(providerId, sessionId, type.persisted)
+                    val written = items.upsertChangedStagedItems(providerId, sessionId, type.persisted)
+                    if (removed > 0 || written != -1L) changedSections += type
                 }
+                items.deleteStaged(sessionId)
                 headerEpgUrl?.trim()?.takeIf { it.isNotBlank() }?.let { epgUrl ->
                     database.epgDao().upsertSource(
                         EpgSourceEntity(
@@ -340,13 +330,13 @@ class M3uRepository(
                     )
                 }
             }
-            if (replaceTypes.contains(ContentType.Live)) {
+            if (changedSections.contains(ContentType.Live)) {
                 onLiveUpdated?.invoke(ProviderId(providerId))
             }
-            if (replaceTypes.contains(ContentType.Movie)) {
+            if (changedSections.contains(ContentType.Movie)) {
                 onMoviesUpdated?.invoke(ProviderId(providerId))
             }
-            if (replaceTypes.contains(ContentType.Series)) {
+            if (changedSections.contains(ContentType.Series)) {
                 onSeriesUpdated?.invoke(ProviderId(providerId))
             }
             if (createProvider) {
@@ -370,11 +360,17 @@ class M3uRepository(
             )
             updateImportState(success)
             return success
-        } catch (cancellation: CancellationException) {
-            database.m3uItemDao().deleteStaged(sessionId)
-            throw cancellation
-        } catch (throwable: Throwable) {
-            database.m3uItemDao().deleteStaged(sessionId)
+        } catch (throwable: Exception) {
+            withContext(NonCancellable) {
+                try {
+                    database.m3uItemDao().deleteStaged(sessionId)
+                } catch (cleanup: Exception) {
+                    stagingRecovered = false
+                    throwable.addSuppressed(cleanup)
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            if (throwable is CancellationException) throw throwable
             if (throwable is EmptyCatalogResponseException) {
                 throw throwable
             }
@@ -384,16 +380,6 @@ class M3uRepository(
             }
             updateImportState(M3uImportState.Failure(M3uImportStage.ReadingPlaylist, "Playlist format is invalid."))
             throw throwable
-        }
-    }
-
-    private suspend fun loadStagedByType(sessionId: String, contentType: String) = buildList {
-        var offset = 0
-        while (true) {
-            val batch = database.m3uItemDao().getStagedBatchByType(sessionId, contentType, batchSize, offset)
-            if (batch.isEmpty()) break
-            addAll(batch.map { it.toFinalEntity() })
-            offset += batch.size
         }
     }
 
@@ -453,10 +439,13 @@ class M3uRepository(
         sha256("${contentType.persisted}|${TextNormalizer.normalizeForSearch(group)}").take(24)
 
     private fun stableItemId(providerId: String, item: ParsedM3uItem): String {
-        val base = if (!item.tvgId.isNullOrBlank()) {
-            "${item.contentType.persisted}|${item.tvgId}|${TextNormalizer.normalizeForSearch(item.name)}|${TextNormalizer.normalizeForSearch(item.groupTitle)}"
+        val identity = item.previousIdentity ?: M3uIdentity(item.name, item.groupTitle, item.tvgId)
+        val name = TextNormalizer.normalizeForSearch(identity.name)
+        val group = TextNormalizer.normalizeForSearch(identity.groupTitle)
+        val base = if (!identity.tvgId.isNullOrBlank()) {
+            "${item.contentType.persisted}|${identity.tvgId}|$name|$group"
         } else {
-            "${item.contentType.persisted}|${TextNormalizer.normalizeForSearch(item.name)}|${TextNormalizer.normalizeForSearch(item.groupTitle)}|${item.url.trim()}"
+            "${item.contentType.persisted}|$name|$group|${item.url.trim()}"
         }
         return sha256("$providerId|$base").take(32)
     }
