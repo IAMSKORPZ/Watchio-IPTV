@@ -3,6 +3,10 @@ package com.iamskorpz.watchioiptv.data.library
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import com.iamskorpz.watchioiptv.core.model.ProviderId
+import com.iamskorpz.watchioiptv.domain.model.ContentType
+
+internal data class SearchCatalogueDelta(val provider: ProviderId, val type: ContentType, val ids: Set<String>)
 
 /** Brackets canonical mutations. A search can publish only against an idle, unchanged generation. */
 class SearchCatalogGeneration {
@@ -12,31 +16,82 @@ class SearchCatalogGeneration {
     private val state = MutableStateFlow(State())
     val changes = state.asStateFlow()
 
-    private fun advance(writerDelta: Int) = synchronized(lock) {
-        val current = state.value
-        state.value = State(current.revision + 1, current.writers + writerDelta)
-    }
+    private data class CommittedDelta(val from: Long, val to: Long, val change: SearchCatalogueDelta)
+    private var committed: CommittedDelta? = null
 
-    suspend fun <T> mutate(block: suspend () -> T): T {
-        advance(1)
+    suspend fun <T> mutate(block: suspend () -> T): T = mutate(null, block)
+
+    internal suspend fun <T> mutate(change: SearchCatalogueDelta?, block: suspend () -> T): T {
+        val before = synchronized(lock) {
+            val value = state.value
+            committed = null
+            state.value = State(value.revision + 1, value.writers + 1)
+            value
+        }
+        var succeeded = false
         try {
-            return block()
+            return block().also { succeeded = true }
         } finally {
-            advance(-1)
+            synchronized(lock) {
+                val value = state.value
+                val next = State(value.revision + 1, value.writers - 1)
+                committed = if (succeeded && change != null && before.writers == 0 &&
+                    value.revision == before.revision + 1 && next.writers == 0) {
+                    CommittedDelta(before.revision, next.revision, change)
+                } else null
+                state.value = next
+            }
         }
     }
 
-    fun invalidate() = advance(0)
+    internal fun completeChange(from: Long, to: Long): SearchCatalogueDelta? = synchronized(lock) {
+        committed?.takeIf { it.from == from && it.to == to && state.value == State(to) }?.change
+    }
+
+    fun invalidate() = synchronized(lock) {
+        committed = null
+        val value = state.value
+        state.value = value.copy(revision = value.revision + 1)
+    }
+
     suspend fun idleRevision(): Long = changes.first { it.writers == 0 }.revision
     fun isCurrent(revision: Long): Boolean = state.value == State(revision)
 }
 
 enum class SearchBackendMode { Legacy, Shadow, Indexed }
 
-internal data class SearchOrder(val rank: Int, val distance: Int, val source: Int, val ordinal: Long) :
-    Comparable<SearchOrder> {
-    override fun compareTo(other: SearchOrder): Int =
-        compareValuesBy(this, other, SearchOrder::rank, SearchOrder::distance, SearchOrder::source, SearchOrder::ordinal)
+internal data class SearchOrder(
+    val rank: Int,
+    val distance: Int,
+    val source: Int,
+    val ordinal: Long,
+    val title: String = "",
+    val sourceId: String = "",
+) : Comparable<SearchOrder> {
+    override fun compareTo(other: SearchOrder): Int {
+        val rankOrder = rank.compareTo(other.rank)
+        if (rankOrder != 0) return rankOrder
+        val distanceOrder = distance.compareTo(other.distance)
+        if (distanceOrder != 0) return distanceOrder
+        val sourceOrder = source.compareTo(other.source)
+        if (sourceOrder != 0) return sourceOrder
+        val titleOrder = binaryOrder(title, other.title)
+        if (titleOrder != 0) return titleOrder
+        val idOrder = binaryOrder(sourceId, other.sourceId)
+        return if (idOrder == 0) ordinal.compareTo(other.ordinal) else idOrder
+    }
+
+    // SQLite BINARY orders UTF-8 by code point. UTF-16 string comparison differs for supplementary characters.
+    private fun binaryOrder(left: String, right: String): Int {
+        var offset = 0
+        while (offset < left.length && offset < right.length) {
+            val a = left.codePointAt(offset)
+            val b = right.codePointAt(offset)
+            if (a != b) return a.compareTo(b)
+            offset += Character.charCount(a)
+        }
+        return left.length.compareTo(right.length)
+    }
 }
 
 /** Keeps only the requested window, including a one-row lookahead for continuation. */
@@ -77,3 +132,6 @@ internal fun fuzzySearchPieces(normalized: String): List<String> {
         normalized.substring(it * normalized.length / pieces, (it + 1) * normalized.length / pieces)
     }.distinct()
 }
+
+internal val searchableTypes = listOf(ContentType.Live, ContentType.Movie, ContentType.Series)
+internal class CatalogueChanged : IllegalStateException("Search catalogue changed")

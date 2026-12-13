@@ -4,10 +4,9 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
-import java.nio.file.Path
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.BitSet
-import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 import java.util.zip.CheckedOutputStream
@@ -18,12 +17,12 @@ internal data class CompactHit(val id: Long, val rank: Int, val distance: Int, v
 internal val hitOrder = compareBy(CompactHit::rank, CompactHit::distance, CompactHit::order, CompactHit::id)
 
 private const val BUCKETS = 1 shl 17
-private const val MAGIC = 0x57435031
+private const val MAGIC = 0x57435032
 private const val MAX_ROWS = 1_000_000
 private const val MAX_PAYLOAD = 128 * 1024 * 1024
 
 /**
- * Host prototype. Each provider and content type owns a separate immutable segment.
+ * Each provider and content type owns immutable blocks ordered by canonical search position.
  * A segment's slot order is canonical rank tie order. Slots never leave the engine.
  * Postings contain positive varint deltas; bucket collisions only add candidates.
  */
@@ -93,13 +92,18 @@ internal class CompactSegment private constructor(
         limit: Int,
         eligible: (Long) -> Boolean,
         check: () -> Unit = {},
+        includeFuzzy: Boolean = true,
+        fuzzyOnly: Boolean = false,
+        accept: (CompactHit) -> Boolean = { true },
+        identity: (Long) -> String = Long::toString,
     ): List<CompactHit> {
         check()
         if (query.words.isEmpty()) return emptyList()
-        val result = first.toMutableList()
+        val result = if (fuzzyOnly) mutableListOf() else first.filter(accept).toMutableList()
         if (result.size == limit) return result
         val value = query.normalized
         val used = first.mapTo(mutableSetOf(), CompactHit::id)
+        val selected = result.mapTo(mutableSetOf()) { identity(it.id) }
         fun collect(candidates: BitSet, rank: Int, distance: Int = 0, matches: (Int) -> Boolean) {
             var slot = candidates.nextSetBit(0)
             var visited = 0
@@ -107,25 +111,35 @@ internal class CompactSegment private constructor(
                 if (visited++ and 127 == 0) check()
                 val id = ids[slot]
                 if (id !in used && eligible(id) && matches(slot)) {
-                    result += hit(slot, rank, distance)
                     used += id
+                    val hit = hit(slot, rank, distance)
+                    if (accept(hit) && selected.add(identity(id))) result += hit
                 }
                 slot = candidates.nextSetBit(slot + 1)
             }
         }
 
         // A word's first three UTF-16 units are a necessary token-prefix condition.
-        collect(postings(query.words.map { bucket(1, it.take(3)) }, check), 2) { slot ->
-            val words = title(slot).split(' ')
-            query.words.all { part -> words.any { it.startsWith(part) } }
+        if (!fuzzyOnly) {
+            collect(postings(query.words.map { bucket(1, it.take(3)) }, check), 2) { slot ->
+                val title = title(slot)
+                val words = title.split(' ')
+                title != value && !title.startsWith("$value ") &&
+                    query.words.all { part -> words.any { it.startsWith(part) } }
+            }
+            if (result.size == limit || value.length < 5) return result
+            collect(postings(grams(2, value, 3), check), 3) {
+                val title = title(it)
+                title != value && !title.startsWith("$value ") && title.contains(value)
+            }
+            if (result.size < limit) {
+                collect(postings(grams(3, value, 3), check), 3, 1) {
+                    val title = title(it)
+                    title != value && !title.startsWith("$value ") && subtitle(it).contains(value)
+                }
+            }
         }
-        if (result.size == limit || value.length < 5) return result
-
-        collect(postings(grams(2, value, 3), check), 3) { title(it).contains(value) }
-        if (result.size < limit) {
-            collect(postings(grams(3, value, 3), check), 3, 1) { subtitle(it).contains(value) }
-        }
-        if (result.size == limit) return result
+        if (result.size == limit || !includeFuzzy || value.length < 5) return result
 
         val pieces = fuzzySearchPieces(value)
         val fuzzy = BitSet(ids.size)
@@ -144,7 +158,7 @@ internal class CompactSegment private constructor(
         while (slot >= 0) {
             if (visited++ and 127 == 0) check()
             val id = ids[slot]
-            if (id !in used && eligible(id)) {
+            if (id !in used && eligible(id) && identity(id) !in selected) {
                 val title = title(slot)
                 if ((query.words.size == 1 || kotlin.math.abs(title.length - value.length) <= threshold) &&
                     (pieces.isEmpty() || pieces.any(title::contains))) {
@@ -152,7 +166,7 @@ internal class CompactSegment private constructor(
                     if (match?.type == SearchMatchType.Fuzzy) {
                         val hit = hit(slot, 4, match.distance)
                         // Slot is the stable tie breaker within this canonically sorted segment.
-                        window.offer(SearchOrder(hit.rank, hit.distance, 0, slot.toLong()), hit, id.toString())
+                        if (accept(hit)) window.offer(SearchOrder(hit.rank, hit.distance, 0, slot.toLong()), hit, identity(id))
                     }
                 }
             }
@@ -161,14 +175,18 @@ internal class CompactSegment private constructor(
         return result + window.sorted().map { it.second }
     }
 
-    internal fun write(path: Path, scope: String, generation: Long) {
-        writeArchive(path, scope, generation, ids, orders, offsets) { out ->
+    internal fun write(output: OutputStream, scope: String, generation: Long) {
+        writeArchive(output, scope, generation, ids, orders, offsets) { out ->
             out.writeInt(text.size)
             out.write(text)
-            for (posting in lists) {
-                out.writeInt(posting?.size ?: 0)
-                if (posting != null) out.write(posting)
+            lists.forEachIndexed { key, posting ->
+                if (posting != null) {
+                    out.writeInt(key)
+                    out.writeInt(posting.size)
+                    out.write(posting)
+                }
             }
+            out.writeInt(-1)
         }
     }
 
@@ -220,15 +238,19 @@ internal class CompactSegment private constructor(
             offsets[2 * slot] = text.size()
         }
 
-        fun write(path: Path, scope: String, generation: Long) {
+        fun write(output: OutputStream, scope: String, generation: Long) {
             sealOffsets()
-            writeArchive(path, scope, generation, ids, orders, offsets) { out ->
+            writeArchive(output, scope, generation, ids, orders, offsets) { out ->
                 out.writeInt(text.size())
                 text.writeTo(out)
-                for (posting in bytes) {
-                    out.writeInt(posting?.size() ?: 0)
-                    posting?.writeTo(out)
+                bytes.forEachIndexed { key, posting ->
+                    if (posting != null) {
+                        out.writeInt(key)
+                        out.writeInt(posting.size())
+                        posting.writeTo(out)
+                    }
                 }
+                out.writeInt(-1)
             }
         }
 
@@ -240,7 +262,7 @@ internal class CompactSegment private constructor(
 
     companion object {
         private fun writeArchive(
-            path: Path,
+            output: OutputStream,
             scope: String,
             generation: Long,
             ids: LongArray,
@@ -249,7 +271,7 @@ internal class CompactSegment private constructor(
             body: (DataOutputStream) -> Unit,
         ) {
             val crc = CRC32()
-            DataOutputStream(CheckedOutputStream(Files.newOutputStream(path).buffered(), crc)).use { out ->
+            DataOutputStream(CheckedOutputStream(output.buffered(), crc)).use { out ->
                 out.writeInt(MAGIC)
                 out.writeUTF(scope)
                 out.writeLong(generation)
@@ -264,13 +286,13 @@ internal class CompactSegment private constructor(
             }
         }
 
-        internal fun read(path: Path, scope: String, generation: Long): CompactSegment {
+        internal fun read(stream: InputStream, scope: String, generation: Long, maxRows: Int = MAX_ROWS, maxBytes: Int = MAX_PAYLOAD): CompactSegment {
             val crc = CRC32()
-            return DataInputStream(CheckedInputStream(Files.newInputStream(path).buffered(), crc)).use { input ->
+            return DataInputStream(CheckedInputStream(stream.buffered(), crc)).use { input ->
                 require(input.readInt() == MAGIC)
                 require(input.readUTF() == scope && input.readLong() == generation)
                 val rows = input.readInt()
-                require(rows in 0..MAX_ROWS)
+                require(rows in 0..maxRows)
                 val ids = LongArray(rows)
                 val orders = LongArray(rows)
                 for (i in ids.indices) {
@@ -278,16 +300,20 @@ internal class CompactSegment private constructor(
                     orders[i] = input.readLong()
                 }
                 val offsets = IntArray(2 * rows + 1) { input.readInt() }
-                val text = input.readNBytes(input.readInt().also { require(it in 0..MAX_PAYLOAD) })
+                val text = ByteArray(input.readInt().also { require(it in 0..maxBytes) }).also(input::readFully)
                 require(offsets.first() == 0 && offsets.last() == text.size)
                 require((1 until offsets.size).all { offsets[it] >= offsets[it - 1] })
                 var postingsBytes = 0L
-                val lists = Array<ByteArray?>(BUCKETS) {
+                val lists = arrayOfNulls<ByteArray>(BUCKETS)
+                while (true) {
+                    val key = input.readInt()
+                    if (key == -1) break
+                    require(key in lists.indices && lists[key] == null)
                     val length = input.readInt()
-                    require(length >= 0)
+                    require(length > 0)
                     postingsBytes += length
-                    require(postingsBytes <= MAX_PAYLOAD)
-                    if (length == 0) null else input.readNBytes(length).also { require(it.size == length) }
+                    require(postingsBytes <= maxBytes)
+                    lists[key] = ByteArray(length).also(input::readFully)
                 }
                 val expected = crc.value
                 require(input.readLong() == expected && input.read() == -1)
@@ -307,28 +333,5 @@ internal class CompactSegment private constructor(
 
         private fun grams(kind: Int, value: String, size: Int): List<Int> =
             (0..value.length - size).map { bucket(kind, value, it, size) }.distinct()
-    }
-}
-
-/** In-memory delta experiment. A crash discards the overlay and requires a canonical rebuild. */
-internal class CompactGenerations(scope: String, revision: Long, base: CompactSegment) {
-    internal data class Snapshot(
-        val scope: String,
-        val revision: Long,
-        val base: CompactSegment,
-        val replacements: Map<Long, CompactRow?> = emptyMap(),
-        val overlay: CompactSegment? = null,
-    )
-    private val current = AtomicReference(Snapshot(scope, revision, base))
-
-    fun snapshot(scope: String, revision: Long): Snapshot? =
-        current.get().takeIf { it.scope == scope && it.revision == revision }
-
-    fun publish(previous: Snapshot, revision: Long, complete: Boolean, edits: Map<Long, CompactRow?>): Boolean {
-        if (!complete || revision <= previous.revision) return false
-        require(edits.all { (id, row) -> row == null || row.id == id })
-        val replacements = previous.replacements + edits
-        val overlay = CompactSegment.from(replacements.values.filterNotNull())
-        return current.compareAndSet(previous, previous.copy(revision = revision, replacements = replacements, overlay = overlay))
     }
 }

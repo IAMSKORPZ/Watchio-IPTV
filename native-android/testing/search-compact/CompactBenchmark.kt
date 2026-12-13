@@ -1,5 +1,6 @@
 package com.iamskorpz.watchioiptv.data.library
 
+import java.util.concurrent.atomic.AtomicReference
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -53,7 +54,7 @@ private fun build(fixture: Connection, staging: Path, count: Int) {
         titleDb.createStatement().use { it.execute("CREATE INDEX title_order ON title_lookup(title)") }
         titleDb.commit()
     }
-    builder.write(staging.resolve("segment.bin"), SCOPE, REVISION)
+    builder.write(Files.newOutputStream(staging.resolve("segment.bin")), SCOPE, REVISION)
 }
 
 private fun head(db: Connection, segment: CompactSegment, query: PreparedSearchText): List<CompactHit> {
@@ -181,22 +182,22 @@ private fun verifyEdges(directory: Path) {
     check((baseHits + overlayHits).sortedWith(hitOrder).take(4) == scan(rows.filter { it.id != 9L } + added, query, 4))
 
     val partial = directory.resolve("partial.segment")
-    compact.write(partial, SCOPE, REVISION)
+    compact.write(Files.newOutputStream(partial), SCOPE, REVISION)
     val completePath = directory.resolve("verified.segment")
     Files.move(partial, completePath, ATOMIC_MOVE)
-    check(runCatching { CompactSegment.read(completePath, "other", REVISION) }.isFailure)
-    check(runCatching { CompactSegment.read(completePath, SCOPE, REVISION + 1) }.isFailure)
-    val loaded = CompactSegment.read(completePath, SCOPE, REVISION)
+    check(runCatching { CompactSegment.read(Files.newInputStream(completePath), "other", REVISION) }.isFailure)
+    check(runCatching { CompactSegment.read(Files.newInputStream(completePath), SCOPE, REVISION + 1) }.isFailure)
+    val loaded = CompactSegment.read(Files.newInputStream(completePath), SCOPE, REVISION)
     check(loaded.search(query, loaded.head(query, 4, visible), 4, visible) == complete)
     val damaged = Files.readAllBytes(completePath).copyOf(40)
     Files.write(partial, damaged)
-    check(runCatching { CompactSegment.read(partial, SCOPE, REVISION) }.isFailure)
-    check(CompactSegment.read(completePath, SCOPE, REVISION).head(query, 4, visible) == head)
+    check(runCatching { CompactSegment.read(Files.newInputStream(partial), SCOPE, REVISION) }.isFailure)
+    check(CompactSegment.read(Files.newInputStream(completePath), SCOPE, REVISION).head(query, 4, visible) == head)
     val corrupted = Files.readAllBytes(completePath)
     corrupted[corrupted.lastIndex] = (corrupted.last().toInt() xor 1).toByte()
     Files.write(partial, corrupted)
     val fallback = try {
-        val invalid = CompactSegment.read(partial, SCOPE, REVISION)
+        val invalid = CompactSegment.read(Files.newInputStream(partial), SCOPE, REVISION)
         invalid.search(query, invalid.head(query, 4, visible), 4, visible)
     } catch (_: IllegalArgumentException) {
         scan(rows, query, 4, visible)
@@ -216,14 +217,14 @@ private fun verifyEdges(directory: Path) {
         }.exceptionOrNull()
         check(error is java.sql.SQLException && error.errorCode == 13)
     }
-    check(CompactSegment.read(completePath, SCOPE, REVISION).head(query, 4, visible) == head)
-    check(runCatching { compact.write(directory.resolve("missing").resolve("index"), SCOPE, REVISION + 1) }.isFailure)
-    val cancelled = runCatching { compact.search(prepareSearchText("mystery"), emptyList(), 4, { true }) {
+    check(CompactSegment.read(Files.newInputStream(completePath), SCOPE, REVISION).head(query, 4, visible) == head)
+    check(runCatching { compact.write(Files.newOutputStream(directory.resolve("missing").resolve("index")), SCOPE, REVISION + 1) }.isFailure)
+    val cancelled = runCatching { compact.search(prepareSearchText("mystery"), emptyList(), 4, { true }, check = {
         throw CancellationException()
-    } }
+    }) }
     // Use a real posting if the missing query returned without needing a decoder.
     val interrupted = if (cancelled.isFailure) cancelled else runCatching {
-        compact.search(prepareSearchText("light archive"), emptyList(), 4, { true }) { throw CancellationException() }
+        compact.search(prepareSearchText("light archive"), emptyList(), 4, { true }, check = { throw CancellationException() })
     }
     check(interrupted.exceptionOrNull() is CancellationException)
     println("Edges passed: visibility, page continuation, Unicode fuzzy, scope/generation, complete deltas, atomic move, invalid/truncated data, unwritable destination, cancellation")
@@ -237,10 +238,10 @@ private fun sampleCancellation(segment: CompactSegment): Pair<Double, Int> {
             val cancelled = AtomicBoolean()
             val task = pool.submit<Boolean> {
                 try {
-                    segment.search(prepareSearchText("light archive"), emptyList(), LIMIT, { true }) {
+                    segment.search(prepareSearchText("light archive"), emptyList(), LIMIT, { true }, check = {
                         entering.countDown()
                         if (cancelled.get()) throw CancellationException()
-                    }
+                    })
                     false
                 } catch (_: CancellationException) {
                     true
@@ -326,7 +327,7 @@ fun main(args: Array<String>) {
         Files.move(staging, published, ATOMIC_MOVE)
         val construction = elapsed(start)
         val loadStart = System.nanoTime()
-        val segment = CompactSegment.read(published.resolve("segment.bin"), SCOPE, REVISION)
+        val segment = CompactSegment.read(Files.newInputStream(published.resolve("segment.bin")), SCOPE, REVISION)
         val loadMs = elapsed(loadStart)
         val retained = (retained() - baseline) / 1048576.0
         val footprint = Files.size(published.resolve("title.sqlite")) + Files.size(published.resolve("segment.bin"))
@@ -393,5 +394,28 @@ fun main(args: Array<String>) {
         } finally {
             executor.shutdownNow()
         }
+    }
+}
+
+/** In-memory delta experiment. A crash discards the overlay and requires a canonical rebuild. */
+internal class CompactGenerations(scope: String, revision: Long, base: CompactSegment) {
+    internal data class Snapshot(
+        val scope: String,
+        val revision: Long,
+        val base: CompactSegment,
+        val replacements: Map<Long, CompactRow?> = emptyMap(),
+        val overlay: CompactSegment? = null,
+    )
+    private val current = AtomicReference(Snapshot(scope, revision, base))
+
+    fun snapshot(scope: String, revision: Long): Snapshot? =
+        current.get().takeIf { it.scope == scope && it.revision == revision }
+
+    fun publish(previous: Snapshot, revision: Long, complete: Boolean, edits: Map<Long, CompactRow?>): Boolean {
+        if (!complete || revision <= previous.revision) return false
+        require(edits.all { (id, row) -> row == null || row.id == id })
+        val replacements = previous.replacements + edits
+        val overlay = CompactSegment.from(replacements.values.filterNotNull())
+        return current.compareAndSet(previous, previous.copy(revision = revision, replacements = replacements, overlay = overlay))
     }
 }

@@ -3,15 +3,28 @@ package com.iamskorpz.watchioiptv.data.library
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
-import android.database.sqlite.SQLiteOpenHelper
+import android.database.sqlite.SQLiteFullException
+import android.os.CancellationSignal
+import android.os.Process
+import android.system.ErrnoException
+import android.system.Os
 import com.iamskorpz.watchioiptv.core.model.ProviderId
 import com.iamskorpz.watchioiptv.domain.model.ContentType
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 internal data class SearchIndexEntry(
     val key: String,
@@ -20,153 +33,316 @@ internal data class SearchIndexEntry(
     val title: String,
     val subtitle: String?,
     val sourceOrder: Int,
-    val tieOrder: Int,
     val originalTitle: String,
 )
 
 internal data class SearchIndexHit(val contentId: String, val sourceId: String, val order: SearchOrder)
 
-internal class SearchIndex(private val context: Context) {
-    private val path = java.io.File(context.noBackupFilesDir, "watchio-search-sidecar-v2.db")
-    private val helper = object : SQLiteOpenHelper(context, path.absolutePath, null, 1) {
-        override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL("""
-                CREATE TABLE entry (
-                    ordinal INTEGER PRIMARY KEY, kind TEXT NOT NULL, item_key TEXT NOT NULL,
-                    source_id TEXT NOT NULL, content_id TEXT NOT NULL, title TEXT NOT NULL,
-                    subtitle TEXT NOT NULL, source_order INTEGER NOT NULL, tie_order INTEGER NOT NULL,
-                    title_length INTEGER NOT NULL, word_lengths INTEGER NOT NULL,
-                    UNIQUE(kind, item_key)
-                )
-            """.trimIndent())
-            db.execSQL("CREATE INDEX entries_by_kind ON entry(kind, ordinal)")
-            db.execSQL("CREATE INDEX entries_by_title ON entry(kind, title, source_order, tie_order, source_id, content_id)")
-            db.execSQL("CREATE INDEX entries_by_length ON entry(kind, title_length)")
-            db.execSQL("CREATE TABLE owner (provider TEXT PRIMARY KEY)")
-            db.execSQL("CREATE VIRTUAL TABLE postings USING fts4(terms, tokenize=simple)")
-            db.execSQL("""
-                CREATE TRIGGER entry_remove_postings BEFORE DELETE ON entry BEGIN
-                    DELETE FROM postings WHERE docid=old.ordinal;
-                END
-            """.trimIndent())
-            db.execSQL("""
-                CREATE TRIGGER entry_add_postings AFTER INSERT ON entry BEGIN
-                    INSERT INTO postings(docid,terms) VALUES(new.ordinal,(SELECT terms FROM staged WHERE kind=new.kind AND item_key=new.item_key));
-                END
-            """.trimIndent())
-        }
+internal class SearchIndexUnavailable(cause: Throwable? = null) : IOException("Compact search unavailable", cause)
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            error("Use a new file name for a new search index format")
-        }
-    }
+/** A disposable, private SQLite directory of immutable compact posting blocks. */
+internal class SearchIndex(context: Context) {
+    private val path = File(context.noBackupFilesDir, FILE_NAME)
+    private val staging = File(path.parentFile, "${path.name}.building")
     private val mutex = Mutex()
-    // Across process death the canonical catalogue is always reconciled before the file can serve.
+    private var database: SQLiteDatabase? = null
     private var ready: Pair<ProviderId, Long>? = null
+
+    private data class Meta(val sourceId: String, val contentId: String, val source: Int, val title: String, val id: Long) {
+        fun order(rank: Int, distance: Int = 0) = SearchOrder(rank, distance, source, id, title, sourceId)
+    }
 
     suspend fun <T> use(
         providerId: ProviderId,
         revision: Long,
         current: () -> Boolean,
-        load: suspend (ContentType, SearchIndexEntry?, Int, Int) -> List<SearchIndexEntry>,
+        delta: (Long) -> SearchCatalogueDelta?,
+        load: suspend (ContentType, SearchIndexEntry?, Int) -> List<SearchIndexEntry>,
+        loadChanged: suspend (SearchCatalogueDelta) -> List<SearchIndexEntry>,
         operation: suspend (SQLiteDatabase) -> T,
     ): T = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
-                val db = helper.writableDatabase
-                val version = providerId to revision
-                if (ready != version) {
-                    ready = null
-                    reconcile(db, providerId, current, load)
+                val requested = providerId to revision
+                val previous = ready
+                if (previous != requested) {
+                    if (database == null) SQLiteDatabase.deleteDatabase(staging)
+                    val existing = database ?: if (path.isFile) open(path).also { database = it } else null
+                    val stamp = existing?.rawQuery("SELECT provider, fingerprint FROM owner", null)?.use {
+                        if (it.moveToFirst()) it.getString(0) to it.getString(1) else null
+                    }
+                    val change = previous?.takeIf { it.first == providerId }?.let { delta(it.second) }
+                    when {
+                        existing != null && change?.provider == providerId && overlayRoom(existing, change.ids.size) -> {
+                            val changed = loadChanged(change)
+                            if (changed.any { entrySize(it) > MAX_TEXT_PER_ROW }) throw SearchIndexUnavailable()
+                            if (!current()) throw CatalogueChanged()
+                            indexBackground {
+                                existing.transaction {
+                                    for (id in change.ids) delete("entry", "kind=? AND source_id=?", arrayOf(change.type.persisted, id))
+                                    writeBlock(this, change.type, changed.sortedWith(entryOrder), overlay = true)
+                                    execSQL("UPDATE owner SET fingerprint=NULL")
+                                }
+                            }
+                        }
+                        existing != null && stamp?.first == providerId.value &&
+                            previous == null &&
+                            (stamp.second ?: storedFingerprint(existing)) == fingerprint(load, current) -> Unit
+                        else -> rebuild(providerId, load, current)
+                    }
                     if (!current()) throw CatalogueChanged()
-                    ready = version
+                    ready = requested
                 }
                 if (!current()) throw CatalogueChanged()
-                operation(db)
+                operation(checkNotNull(database))
+            } catch (failure: SQLiteFullException) {
+                throw SearchIndexUnavailable(failure)
             } catch (failure: SQLiteException) {
-                ready = null
-                // Only our disposable database is eligible for removal.
-                helper.close()
-                SQLiteDatabase.deleteDatabase(path)
+                retire()
+                throw SearchIndexUnavailable(failure)
+            } catch (failure: SearchIndexUnavailable) {
+                // Leave the published generation intact if a rebuild ran out of free space.
                 throw failure
+            } catch (failure: IOException) {
+                retire()
+                throw SearchIndexUnavailable(failure)
             }
         }
     }
 
-    private suspend fun reconcile(
-        db: SQLiteDatabase,
-        providerId: ProviderId,
-        current: () -> Boolean,
-        load: suspend (ContentType, SearchIndexEntry?, Int, Int) -> List<SearchIndexEntry>,
-    ) {
-        db.transaction {
-            val owner = db.rawQuery("SELECT provider FROM owner", null).use { if (it.moveToFirst()) it.getString(0) else null }
-            if (owner != providerId.value) {
-                db.delete("entry", null, null)
-                db.delete("owner", null, null)
-                db.execSQL("INSERT INTO owner(provider) VALUES (?)", arrayOf(providerId.value))
-            }
-            db.execSQL("""
-                CREATE TABLE IF NOT EXISTS staged (
-                    kind TEXT NOT NULL, item_key TEXT NOT NULL, source_id TEXT NOT NULL,
-                    content_id TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL,
-                    source_order INTEGER NOT NULL, tie_order INTEGER NOT NULL,
-                    title_length INTEGER NOT NULL, word_lengths INTEGER NOT NULL, terms TEXT NOT NULL,
-                    PRIMARY KEY(kind, item_key)
-                )
-            """.trimIndent())
-            db.delete("staged", null, null)
+    suspend fun removeIfOwned(providerId: ProviderId) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val owned = ready?.first == providerId || (path.isFile && runCatching {
+                val db = database ?: open(path).also { database = it }
+                db.rawQuery("SELECT provider FROM owner", null).use { it.moveToFirst() && it.getString(0) == providerId.value }
+            }.getOrDefault(false))
+            if (owned) retire()
         }
+    }
+
+    private fun open(file: File): SQLiteDatabase =
+        SQLiteDatabase.openOrCreateDatabase(file, null).also { db ->
+            db.rawQuery("PRAGMA journal_mode=DELETE", null).use { it.moveToFirst() }
+        }
+
+    private fun retire() {
+        ready = null
+        database?.close()
+        database = null
+        SQLiteDatabase.deleteDatabase(path)
+    }
+
+    private fun overlayRoom(db: SQLiteDatabase, changes: Int): Boolean =
+        changes <= MAX_DELTA && db.rawQuery("SELECT count(*) FROM block WHERE overlay=1", null).use {
+            it.moveToFirst() && it.getInt(0) < MAX_OVERLAYS
+        }
+
+    private suspend fun rebuild(
+        provider: ProviderId,
+        load: suspend (ContentType, SearchIndexEntry?, Int) -> List<SearchIndexEntry>,
+        current: () -> Boolean,
+    ) {
+        SQLiteDatabase.deleteDatabase(staging)
+        try {
+            open(staging).use { db ->
+                db.execSQL("CREATE TABLE owner(provider TEXT NOT NULL, fingerprint TEXT)")
+                db.execSQL("CREATE TABLE block(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, overlay INTEGER NOT NULL)")
+                db.execSQL("""
+                    CREATE TABLE entry(id INTEGER PRIMARY KEY AUTOINCREMENT, block_id INTEGER NOT NULL,
+                        kind TEXT NOT NULL, item_key TEXT NOT NULL, source_id TEXT NOT NULL, content_id TEXT NOT NULL,
+                        title TEXT NOT NULL, subtitle TEXT NOT NULL, original TEXT NOT NULL, source_order INTEGER NOT NULL,
+                        UNIQUE(kind, item_key))
+                """.trimIndent())
+                db.execSQL("CREATE INDEX entry_titles ON entry(kind, title, source_order, original, source_id)")
+                db.execSQL("CREATE INDEX entry_blocks ON entry(block_id)")
+                db.execSQL("CREATE INDEX entry_sources ON entry(kind, source_id)")
+                db.execSQL("CREATE TABLE chunk(block_id INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(block_id, part))")
+                val fingerprint = fingerprint(load, current) { type, rows ->
+                    if (staging.parentFile?.usableSpace?.let { it < MIN_FREE_BYTES } != false) {
+                        throw SearchIndexUnavailable()
+                    }
+                    indexBackground { db.transaction { writeBlock(this, type, rows, overlay = false) } }
+                    // Leave the dispatcher between bounded blocks, including during catalogue warm-up.
+                    yield()
+                }
+                db.execSQL("INSERT INTO owner VALUES (?,?)", arrayOf(provider.value, fingerprint))
+            }
+            if (!current()) throw CatalogueChanged()
+            database?.close()
+            database = null
+            ready = null
+            try {
+                // Same private directory, closed rollback-journal databases, one atomic rename.
+                Os.rename(staging.absolutePath, path.absolutePath)
+            } catch (failure: ErrnoException) {
+                throw SearchIndexUnavailable(failure)
+            }
+            database = open(path)
+        } finally {
+            SQLiteDatabase.deleteDatabase(staging)
+        }
+    }
+
+    private suspend fun fingerprint(
+        load: suspend (ContentType, SearchIndexEntry?, Int) -> List<SearchIndexEntry>,
+        current: () -> Boolean,
+        consume: suspend (ContentType, List<SearchIndexEntry>) -> Unit = { _, _ -> },
+    ): String {
+        val digest = CatalogueFingerprint()
         for (type in searchableTypes) {
-            var offset = 0
+            digest.add(type.persisted)
             var after: SearchIndexEntry? = null
             while (true) {
                 currentCoroutineContext().ensureActive()
                 if (!current()) throw CatalogueChanged()
-                val page = load(type, after, offset, BATCH)
-                db.transaction {
-                    db.compileStatement("""
-                        INSERT OR IGNORE INTO staged(kind,item_key,source_id,content_id,title,subtitle,source_order,tie_order,title_length,word_lengths,terms)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                    """.trimIndent()).use { statement ->
-                        statement.bindString(1, type.persisted)
-                        for (row in page) {
-                            // The first row in a raw M3U title group is its representative.
-                            statement.bindString(2, row.key)
-                            statement.bindString(3, row.sourceId)
-                            statement.bindString(4, row.contentId)
-                            statement.bindString(5, row.title)
-                            statement.bindString(6, row.subtitle.orEmpty())
-                            statement.bindLong(7, row.sourceOrder.toLong())
-                            statement.bindLong(8, row.tieOrder.toLong())
-                            statement.bindLong(9, row.title.length.toLong())
-                            statement.bindLong(10, wordLengthMask(row.title))
-                            statement.bindString(11, SearchPostings.document(row.title, row.subtitle))
-                            statement.executeInsert()
-                        }
+                val page = load(type, after, BLOCK_ROWS)
+                if (page.isEmpty()) break
+                var chars = 0
+                var start = 0
+                for ((i, row) in page.withIndex()) {
+                    val size = entrySize(row)
+                    if (size > MAX_TEXT_PER_ROW) throw SearchIndexUnavailable()
+                    if (chars + size > BLOCK_CHARS) {
+                        consume(type, page.subList(start, i))
+                        chars = 0
+                        start = i
                     }
+                    chars += size
+                    digest.add(row)
                 }
-                offset += page.size
-                after = page.lastOrNull()
-                if (page.size < BATCH) break
+                consume(type, page.subList(start, page.size))
+                after = page.last()
+                if (page.size < BLOCK_ROWS) break
+            }
+            // Delimit types even when a provider has no rows of this type.
+            digest.add("")
+        }
+        return digest.finish()
+    }
+
+    // Delta overlays preserve all fields needed to certify the persistent index after process death.
+    private suspend fun storedFingerprint(db: SQLiteDatabase): String {
+        val digest = CatalogueFingerprint()
+        val context = currentCoroutineContext()
+        for (type in searchableTypes) {
+            digest.add(type.persisted)
+            db.rawQuery("""
+                SELECT item_key,source_id,content_id,title,subtitle,source_order,original
+                FROM entry WHERE kind=? ORDER BY source_order,original,source_id
+            """.trimIndent(), arrayOf(type.persisted)).use { rows ->
+                while (rows.moveToNext()) {
+                    if (rows.position and 127 == 0) context.ensureActive()
+                    digest.add(SearchIndexEntry(
+                        rows.getString(0), rows.getString(1), rows.getString(2), rows.getString(3),
+                        rows.getString(4), rows.getInt(5), rows.getString(6),
+                    ))
+                }
+            }
+            digest.add("")
+        }
+        return digest.finish()
+    }
+
+    private class CatalogueFingerprint {
+        private val digest = MessageDigest.getInstance("SHA-256")
+        private val length = ByteBuffer.allocate(Int.SIZE_BYTES)
+
+        fun add(value: String) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            length.clear()
+            digest.update(length.putInt(bytes.size).array())
+            digest.update(bytes)
+        }
+
+        fun add(row: SearchIndexEntry) {
+            add(row.key)
+            add(row.sourceId)
+            add(row.contentId)
+            add(row.title)
+            add(row.subtitle.orEmpty())
+            add(row.originalTitle)
+            add(row.sourceOrder.toString())
+        }
+
+        fun finish() = digest.digest().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    }
+
+    private inline fun indexBackground(block: () -> Unit) {
+        val previous = Process.getThreadPriority(Process.myTid())
+        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+        try {
+            block()
+        } finally {
+            Process.setThreadPriority(previous)
+        }
+    }
+
+    private fun entrySize(row: SearchIndexEntry) =
+        row.title.length + row.subtitle.orEmpty().length + row.originalTitle.length +
+            row.sourceId.length + row.contentId.length + row.key.length
+
+    private fun writeBlock(db: SQLiteDatabase, type: ContentType, rows: List<SearchIndexEntry>, overlay: Boolean) {
+        if (rows.isEmpty()) return
+        val block = db.compileStatement("INSERT INTO block(kind,overlay) VALUES (?,?)").use {
+            it.bindString(1, type.persisted)
+            it.bindLong(2, if (overlay) 1 else 0)
+            it.executeInsert()
+        }
+        val accepted = ArrayList<CompactRow>(rows.size)
+        db.compileStatement("""
+            INSERT OR IGNORE INTO entry(block_id,kind,item_key,source_id,content_id,title,subtitle,original,source_order)
+            VALUES (?,?,?,?,?,?,?,?,?)
+        """.trimIndent()).use { statement ->
+            for (row in rows) {
+                statement.bindLong(1, block)
+                statement.bindString(2, type.persisted)
+                statement.bindString(3, row.key)
+                statement.bindString(4, row.sourceId)
+                statement.bindString(5, row.contentId)
+                statement.bindString(6, row.title)
+                statement.bindString(7, row.subtitle.orEmpty())
+                statement.bindString(8, row.originalTitle)
+                statement.bindLong(9, row.sourceOrder.toLong())
+                val id = statement.executeInsert()
+                if (id > 0) accepted += CompactRow(id, row.title, row.subtitle.orEmpty())
             }
         }
-        if (!current()) throw CatalogueChanged()
-        db.transaction {
-            db.execSQL("""
-                DELETE FROM entry WHERE NOT EXISTS (
-                    SELECT 1 FROM staged s WHERE s.kind=entry.kind AND s.item_key=entry.item_key
-                      AND s.source_id=entry.source_id AND s.content_id=entry.content_id AND s.title=entry.title
-                      AND s.subtitle=entry.subtitle AND s.source_order=entry.source_order AND s.tie_order=entry.tie_order
-                )
-            """.trimIndent())
-            db.execSQL("""
-                INSERT INTO entry(kind,item_key,source_id,content_id,title,subtitle,source_order,tie_order,title_length,word_lengths)
-                SELECT s.kind,s.item_key,s.source_id,s.content_id,s.title,s.subtitle,s.source_order,s.tie_order,s.title_length,s.word_lengths
-                FROM staged s LEFT JOIN entry e ON e.kind=s.kind AND e.item_key=s.item_key
-                WHERE e.ordinal IS NULL
-            """.trimIndent())
-            db.delete("staged", null, null)
+        if (accepted.isEmpty()) {
+            db.delete("block", "id=?", arrayOf(block.toString()))
+            return
+        }
+        val builder = CompactSegment.Builder(accepted.size)
+        accepted.forEach(builder::add)
+        db.compileStatement("INSERT INTO chunk VALUES (?,?,?)").use { statement ->
+            var part = 0L
+            val output = object : OutputStream() {
+                override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
+                override fun write(bytes: ByteArray, start: Int, count: Int) {
+                    if (count == 0) return
+                    statement.bindLong(1, block)
+                    statement.bindLong(2, part++)
+                    statement.bindBlob(3, bytes.copyOfRange(start, start + count))
+                    statement.executeInsert()
+                }
+            }
+            builder.write(output, type.persisted, block)
+        }
+    }
+
+    private fun loadBlock(db: SQLiteDatabase, type: ContentType, block: Long, check: () -> Unit): CompactSegment {
+        val output = ByteArrayOutputStream()
+        db.rawQuery("SELECT bytes FROM chunk WHERE block_id=? ORDER BY part", arrayOf(block.toString())).use {
+            while (it.moveToNext()) {
+                check()
+                val bytes = it.getBlob(0)
+                if (output.size() + bytes.size > MAX_BLOCK_BYTES) throw IOException("Oversized compact block")
+                output.write(bytes)
+            }
+        }
+        return try {
+            CompactSegment.read(ByteArrayInputStream(output.toByteArray()), type.persisted, block, BLOCK_ROWS, MAX_BLOCK_BYTES)
+        } catch (failure: IllegalArgumentException) {
+            throw IOException("Invalid compact block", failure)
         }
     }
 
@@ -181,130 +357,97 @@ internal class SearchIndex(private val context: Context) {
         emitted: Set<String>,
         eligible: ((String) -> Boolean)?,
     ): Pair<List<SearchIndexHit>, Int> {
+        val job = currentCoroutineContext()
+        return suspendCancellableCoroutine { continuation ->
+            val signal = CancellationSignal()
+            continuation.invokeOnCancellation { signal.cancel() }
+            continuation.resumeWith(runCatching {
+                rankBlocks(db, type, query, includeFuzzy, fuzzyOnly, limit, after, emitted, eligible, signal) {
+                    job.ensureActive()
+                }
+            })
+        }
+    }
+
+    private fun rankBlocks(
+        db: SQLiteDatabase,
+        type: ContentType,
+        query: PreparedSearchText,
+        includeFuzzy: Boolean,
+        fuzzyOnly: Boolean,
+        limit: Int,
+        after: SearchOrder?,
+        emitted: Set<String>,
+        eligible: ((String) -> Boolean)?,
+        signal: CancellationSignal,
+        check: () -> Unit,
+    ): Pair<List<SearchIndexHit>, Int> {
         val window = SearchWindow<SearchIndexHit>(limit + 1)
         var examined = 0
-        if (!fuzzyOnly && after == null && emitted.isEmpty() && eligible == null && type != ContentType.Series) {
-            val sql = """
-                SELECT tie_order, source_id, content_id, source_order, 0 AS score FROM entry
-                WHERE kind=? AND title=?
-                UNION ALL
-                SELECT tie_order, source_id, content_id, source_order, 1 AS score FROM entry
-                WHERE kind=? AND title>=? AND title<?
-                ORDER BY score,source_order,tie_order LIMIT ${limit + 1}
-            """.trimIndent()
-            val fast = db.rawQuery(
-                sql, arrayOf(type.persisted, query.normalized, type.persisted, query.normalized + " ", query.normalized + "!"),
-            ).use { cursor ->
-                buildList {
-                    while (cursor.moveToNext()) {
-                        if (size and 127 == 0) currentCoroutineContext().ensureActive()
-                        add(SearchIndexHit(cursor.getString(2), cursor.getString(1),
-                            SearchOrder(cursor.getInt(4), 0, cursor.getInt(3), cursor.getLong(0))))
+        fun visible(meta: Meta) = meta.contentId !in emitted && eligible?.invoke(meta.contentId) != false
+        fun offer(meta: Meta, order: SearchOrder) {
+            if (after == null || order > after) {
+                window.offer(order, SearchIndexHit(meta.contentId, meta.sourceId, order), meta.contentId)
+            }
+        }
+        if (!fuzzyOnly) {
+            for (rank in 0..1) {
+                val condition = if (rank == 0) "title=?" else "title>=? AND title<?"
+                val args = if (rank == 0) arrayOf(type.persisted, query.normalized)
+                    else arrayOf(type.persisted, query.normalized + " ", query.normalized + "!")
+                val sqlLimit = if (after == null && eligible == null && emitted.isEmpty() &&
+                    type != ContentType.Series) "LIMIT ${limit + 1}" else ""
+                // Exact and prefix streams are already ordered within each rank.
+                db.rawQuery("""
+                    SELECT source_id,content_id,source_order,original,id FROM entry
+                    WHERE kind=? AND $condition ORDER BY source_order,original,source_id $sqlLimit
+                """.trimIndent(), args, signal).use { rows ->
+                    while (window.size <= limit && rows.moveToNext()) {
+                        if (examined++ and 127 == 0) check()
+                        val meta = Meta(rows.getString(0), rows.getString(1), rows.getInt(2), rows.getString(3), rows.getLong(4))
+                        if (visible(meta)) offer(meta, meta.order(rank))
+                    }
+                }
+                if (window.size > limit) return window.sorted().map { it.second } to examined
+            }
+        }
+        val blocks = db.rawQuery("SELECT id FROM block WHERE kind=? ORDER BY id", arrayOf(type.persisted)).use {
+            buildList { while (it.moveToNext()) add(it.getLong(0)) }
+        }
+        for (block in blocks) {
+            check()
+            val metadata = db.rawQuery("""
+                SELECT source_id,content_id,source_order,original,id FROM entry WHERE block_id=?
+            """.trimIndent(), arrayOf(block.toString())).use { rows ->
+                buildMap {
+                    while (rows.moveToNext()) {
+                        val meta = Meta(rows.getString(0), rows.getString(1), rows.getInt(2), rows.getString(3), rows.getLong(4))
+                        if (visible(meta)) put(meta.id, meta)
                     }
                 }
             }
-            if (fast.size > limit) return fast to fast.size
-        }
-        if (!fuzzyOnly) {
-            val args = mutableListOf(query.normalized, query.normalized + " ")
-            val words = query.words.joinToString(" AND ") {
-                args += " $it"
-                "instr(' ' || title, ?) > 0"
-            }
-            val substring = if (query.normalized.length >= 5) {
-                args += query.normalized
-                args += query.normalized
-                "WHEN instr(title, ?) > 0 THEN 3 WHEN instr(subtitle, ?) > 0 THEN 4"
-            } else ""
-            args += type.persisted
-            val matches = SearchPostings.strong(query)
-            args += matches
-            val candidates = matchUnion(matches.size)
-            val limitSql = if (eligible == null && after == null && type != ContentType.Series) "LIMIT ${limit + 1}" else ""
-            val sql = """
-                SELECT tie_order, source_id, content_id, source_order, score FROM (
-                    SELECT tie_order, source_id, content_id, source_order,
-                        CASE WHEN title = ? THEN 0 WHEN instr(title, ?) = 1 THEN 1
-                            WHEN ($words) THEN 2 $substring ELSE 5 END AS score
-                    FROM entry NOT INDEXED WHERE kind=? AND ordinal IN ($candidates)
-                ) WHERE score < 5 ORDER BY score, source_order, tie_order $limitSql
-            """.trimIndent()
-            db.rawQuery(sql, args.toTypedArray()).use { cursor ->
-                while (cursor.moveToNext()) {
-                    if (examined++ and 127 == 0) currentCoroutineContext().ensureActive()
-                    val id = cursor.getString(2)
-                    if (id in emitted || eligible?.invoke(id) == false) continue
-                    val score = cursor.getInt(4)
-                    val order = SearchOrder(score.coerceAtMost(3), if (score == 4) 1 else 0, cursor.getInt(3), cursor.getLong(0))
-                    if (after != null && order <= after) continue
-                    window.offer(order, SearchIndexHit(id, cursor.getString(1), order), id)
-                    // The SQL order already matches the complete strong-result ordering.
-                    if (window.size > limit) break
-                }
-            }
-        }
-        if (includeFuzzy && query.normalized.length >= 5 && window.size <= limit) {
-            val length = query.normalized.length
-            val threshold = if (length <= 7) 1 else 2
-            val args = mutableListOf(type.persisted, (length - threshold).toString(), (length + threshold).toString())
-            val tokenLengths = if (query.words.size == 1) {
-                args += (length - threshold..length + threshold).fold(0L) { mask, n -> mask or (1L shl n.coerceAtMost(62)) }.toString()
-                "OR (word_lengths & CAST(? AS INTEGER)) != 0"
-            } else ""
-            // Multi-word fuzzy matches compare only the entire title. Apply its length band first.
-            val matches = if (query.words.size == 1) SearchPostings.fuzzy(query) else emptyList()
-            args += matches
-            val candidates = if (matches.isEmpty()) "" else "AND ordinal IN (${matchUnion(matches.size)})"
-            val indexHint = when {
-                matches.isNotEmpty() -> "NOT INDEXED"
-                tokenLengths.isEmpty() -> "INDEXED BY entries_by_length"
-                else -> ""
-            }
-            val pieces = fuzzySearchPieces(query.normalized)
-            val pieceFilter = if (pieces.isEmpty()) "" else pieces.joinToString(" OR ", "AND (", ")") {
-                args += it
-                "instr(title, ?) > 0"
-            }
-            db.rawQuery(
-                """
-                SELECT tie_order, source_id, content_id, title, subtitle, source_order FROM entry $indexHint
-                WHERE kind=? AND (title_length BETWEEN ? AND ? $tokenLengths) $candidates $pieceFilter
-                """.trimIndent(), args.toTypedArray(),
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    if (examined++ and 127 == 0) currentCoroutineContext().ensureActive()
-                    val id = cursor.getString(2)
-                    if (id in emitted || eligible?.invoke(id) == false) continue
-                    val title = cursor.getString(3)
-                    val rank = rankPreparedSearchText(
-                        title, title.split(' ').filter(String::isNotBlank), cursor.getString(4), query,
-                    ) ?: continue
-                    if (rank.type != SearchMatchType.Fuzzy) continue
-                    val order = SearchOrder(rank.type.rank, rank.distance, cursor.getInt(5), cursor.getLong(0))
-                    if (after == null || order > after) window.offer(order, SearchIndexHit(id, cursor.getString(1), order), id)
-                }
+            if (metadata.isEmpty()) continue
+            val segment = loadBlock(db, type, block, check)
+            val hits = segment.search(query, emptyList(), limit + 1,
+                eligible = { examined++; it in metadata },
+                check = check,
+                includeFuzzy = includeFuzzy,
+                fuzzyOnly = fuzzyOnly,
+                identity = { metadata.getValue(it).contentId },
+                accept = { hit ->
+                    val meta = metadata.getValue(hit.id)
+                    after == null || meta.order(hit.rank, hit.distance) > after
+                },
+            )
+            for (hit in hits) {
+                val meta = metadata.getValue(hit.id)
+                offer(meta, meta.order(hit.rank, hit.distance))
             }
         }
         return window.sorted().map { it.second } to examined
     }
 
-    // The enclosing IN tests membership, so duplicate docids do not need a separate union sort.
-    private fun matchUnion(clauses: Int): String =
-        List(clauses) { "SELECT docid FROM postings WHERE postings MATCH ?" }.joinToString(" UNION ALL ")
-
-    private fun wordLengthMask(title: String): Long {
-        var length = 0
-        var mask = 0L
-        for (char in title) {
-            if (char == ' ') {
-                if (length > 0) mask = mask or (1L shl length.coerceAtMost(62))
-                length = 0
-            } else length++
-        }
-        return if (length == 0) mask else mask or (1L shl length.coerceAtMost(62))
-    }
-
-    private fun SQLiteDatabase.transaction(block: () -> Unit) {
+    private fun SQLiteDatabase.transaction(block: SQLiteDatabase.() -> Unit) {
         beginTransaction()
         try {
             block()
@@ -314,10 +457,18 @@ internal class SearchIndex(private val context: Context) {
         }
     }
 
-    private companion object {
-        const val BATCH = 2048
+    companion object {
+        internal const val FILE_NAME = "watchio-search-compact-v1.db"
+        private const val BLOCK_ROWS = 2048
+        private const val BLOCK_CHARS = 128 * 1024
+        private const val MAX_TEXT_PER_ROW = 4096
+        private const val MAX_BLOCK_BYTES = 4 * 1024 * 1024
+        private const val MIN_FREE_BYTES = 24L * 1024L * 1024L
+        private const val MAX_DELTA = 24
+        private const val MAX_OVERLAYS = 24
+        private val entryOrder = Comparator<SearchIndexEntry> { left, right ->
+            SearchOrder(0, 0, left.sourceOrder, 0, left.originalTitle, left.sourceId)
+                .compareTo(SearchOrder(0, 0, right.sourceOrder, 0, right.originalTitle, right.sourceId))
+        }
     }
 }
-
-internal val searchableTypes = listOf(ContentType.Live, ContentType.Movie, ContentType.Series)
-internal class CatalogueChanged : IllegalStateException("Search catalogue changed")

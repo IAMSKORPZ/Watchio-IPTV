@@ -26,7 +26,7 @@ $src = Join-Path $PSScriptRoot '..\..\app\src\main\java\com\iamskorpz\watchioipt
 New-Item -ItemType Directory -Force $Output | Out-Null
 $archive = Join-Path $Output 'compact.jar'
 $test = Join-Path $PSScriptRoot '..\..\app\src\test\java\com\iamskorpz\watchioiptv\SearchPostingsTest.kt'
-& $java -cp ($jars -join ';') org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath ($jars -join ';') -d $archive (Join-Path $PSScriptRoot 'CompactSegment.kt') (Join-Path $PSScriptRoot 'CompactBenchmark.kt') (Join-Path $src 'SearchGeneration.kt') (Join-Path $src 'SearchRelevance.kt') (Join-Path $src 'SearchPostings.kt') $test
+& $java -cp ($jars -join ';') org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath ($jars -join ';') -d $archive (Join-Path $src 'CompactSegment.kt') (Join-Path $PSScriptRoot 'CompactBenchmark.kt') (Join-Path $src '..\..\core\model\Ids.kt') (Join-Path $src '..\..\domain\model\CoreModels.kt') (Join-Path $src 'SearchGeneration.kt') (Join-Path $src 'SearchRelevance.kt') (Join-Path $src 'SearchPostings.kt') $test
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $java -cp "$archive;$($jars[1]);$($jars[5]);$($jars[6])" org.junit.runner.JUnitCore com.iamskorpz.watchioiptv.SearchPostingsTest
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

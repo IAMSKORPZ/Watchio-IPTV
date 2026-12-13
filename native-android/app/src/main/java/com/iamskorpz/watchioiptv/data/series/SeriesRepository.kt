@@ -1,6 +1,7 @@
 package com.iamskorpz.watchioiptv.data.series
 
 import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogueDelta
 import com.iamskorpz.watchioiptv.BuildConfig
 import com.iamskorpz.watchioiptv.core.database.CategoryEntity
 import com.iamskorpz.watchioiptv.core.database.EpisodeEntity
@@ -451,7 +452,8 @@ class SeriesRepository(
             throw IllegalStateException("Empty series details response ignored to preserve cached episodes.")
         }
         val seasons = synthesizeSeasonEntities(series.providerId, series.id, response.seasons, episodes, now)
-        searchGeneration.mutate { database.seriesDao().replaceDetails(series.providerId.value, updated, seasons, episodes) }
+        val change = SearchCatalogueDelta(series.providerId, ContentType.Series, setOf(series.id))
+        searchGeneration.mutate(change) { database.seriesDao().replaceDetails(series.providerId.value, updated, seasons, episodes) }
     }
 
     private suspend fun cacheM3uDetails(series: WatchioSeriesItem) {

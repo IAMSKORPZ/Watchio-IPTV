@@ -1,7 +1,6 @@
 package com.iamskorpz.watchioiptv.data.library
 
 import android.content.Context
-import android.database.sqlite.SQLiteException
 import com.iamskorpz.watchioiptv.core.database.CatalogSearchRow
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.model.ProviderId
@@ -74,6 +73,10 @@ class SearchRepository(
     val activeProviderId: Flow<ProviderId?> = settingsRepository.selectedProviderId
     suspend fun selectedProviderId(): ProviderId? = settingsRepository.selectedProviderId.first()
 
+    internal suspend fun removeExperimentalIndex(providerId: ProviderId) {
+        index?.removeIfOwned(providerId)
+    }
+
     fun invalidate(providerId: ProviderId? = null) {
         val current = snapshot
         if (providerId == null || current?.second?.providerId == providerId) snapshot = null
@@ -137,7 +140,7 @@ class SearchRepository(
         val indexed = if (mode != SearchBackendMode.Legacy && index != null) {
             try {
                 searchIndexed(providerId, query, scope, includeFuzzy, fuzzyOnly, limitPerType, revision)
-            } catch (_: SQLiteException) {
+            } catch (_: SearchIndexUnavailable) {
                 null
             }
         } else null
@@ -355,24 +358,34 @@ class SearchRepository(
                 cursor.scope == scope && cursor.revision == revision
         )) { "Search continuation no longer matches the catalogue" }
         val provider = database.providerDao().findById(providerId.value)
-            ?: return IndexedPage(SearchPhaseResult(SearchResults(), false, 0, 0.0, 0.0), null)
+        if (provider == null) {
+            store.removeIfOwned(providerId)
+            return IndexedPage(SearchPhaseResult(SearchResults(), false, 0, 0.0, 0.0), null)
+        }
         val providerType = ProviderType.fromPersisted(provider.type)
         val start = System.nanoTime()
-        return store.use(providerId, revision, { generation.isCurrent(revision) },
-            load = { type, after, offset, size ->
-                indexedRows(providerId, providerType, type, after, size).mapIndexed { i, row ->
-                    val entry = prepareRow(providerId, type, row, providerType)
-                    SearchIndexEntry(
-                        key = if (type == ContentType.Series && providerType != ProviderType.Xtream) entry.result.title else row.contentId,
-                        sourceId = row.contentId,
-                        contentId = entry.result.contentId,
-                        title = entry.title.normalized,
-                        subtitle = entry.subtitle?.normalized,
-                        sourceOrder = row.sourceOrder,
-                        tieOrder = offset + i,
-                        originalTitle = row.title,
-                    )
-                }
+        fun indexEntry(type: ContentType, row: CatalogSearchRow): SearchIndexEntry {
+            val entry = prepareRow(providerId, type, row, providerType)
+            return SearchIndexEntry(
+                key = if (type == ContentType.Series && providerType != ProviderType.Xtream) entry.result.title else row.contentId,
+                sourceId = row.contentId,
+                contentId = entry.result.contentId,
+                title = entry.title.normalized,
+                subtitle = entry.subtitle?.normalized,
+                sourceOrder = row.sourceOrder,
+                originalTitle = row.title,
+            )
+        }
+        return store.use(
+            providerId, revision, { generation.isCurrent(revision) },
+            delta = { previous ->
+                generation.completeChange(previous, revision)?.takeIf { providerType == ProviderType.Xtream }
+            },
+            load = { type, after, size ->
+                indexedRows(providerId, providerType, type, after, size).map { indexEntry(type, it) }
+            },
+            loadChanged = { delta ->
+                indexedRowsById(providerId, providerType, delta.type, delta.ids.toList()).map { indexEntry(delta.type, it) }
             },
         ) { db ->
             val buildMs = (System.nanoTime() - start) / 1_000_000.0

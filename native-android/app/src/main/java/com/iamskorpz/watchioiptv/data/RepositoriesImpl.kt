@@ -34,6 +34,7 @@ class RoomProviderRepository(
     private val providerDao: ProviderDao,
     private val credentialStore: ProviderCredentialStore,
     private val searchGeneration: SearchCatalogGeneration = SearchCatalogGeneration(),
+    private val removeSearchIndex: suspend (ProviderId) -> Unit = {},
 ) : ProviderRepository {
     override fun observeProviders(): Flow<List<WatchioProvider>> =
         providerDao.observeAll().map { providers -> providers.map { it.toDomain() } }
@@ -51,6 +52,7 @@ class RoomProviderRepository(
     override suspend fun deleteProvider(providerId: ProviderId) {
         searchGeneration.mutate { providerDao.deleteProviderAndCatalog(providerId.value) }
         credentialStore.deleteProviderSecrets(providerId.value)
+        removeSearchIndex(providerId)
     }
 }
 

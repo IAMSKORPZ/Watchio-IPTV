@@ -153,6 +153,7 @@ class AppContainer(context: Context) {
         providerDao = database.providerDao(),
         searchGeneration = searchGeneration,
         credentialStore = providerCredentialStore,
+        removeSearchIndex = { searchRepository.removeExperimentalIndex(it) },
     )
     val catalogRepository: CatalogRepository = RoomCatalogRepository(
         categoryDao = database.categoryDao(),
@@ -350,7 +351,7 @@ class AppContainer(context: Context) {
         } else {
             PlaylistMovieDownloadAuthorizationResolver
         }
-    val searchRepository = SearchRepository(
+    val searchRepository: SearchRepository = SearchRepository(
         generation = searchGeneration,
         mode = searchMode,
         indexContext = appContext.takeIf { searchMode != SearchBackendMode.Legacy },
