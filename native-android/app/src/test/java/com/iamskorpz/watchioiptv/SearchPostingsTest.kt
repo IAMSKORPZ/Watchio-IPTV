@@ -59,4 +59,43 @@ class SearchPostingsTest {
             assertEquals(raw, expected, legacy)
         }
     }
+
+    @Test fun deterministicTitleVariantsPreserveExpectedMatchAndCandidateRecall() {
+        val random = kotlin.random.Random(12)
+        repeat(128) {
+            val code = CharArray(10) { ('a'.code + random.nextInt(26)).toChar() }.concatToString()
+            val title = prepareSearchText("UK | Xylophone $code Archive FHD")
+            val subtitle = prepareSearchText("Coastal $code Collection")
+            val cases = listOf(
+                Triple("Xylophone $code Archive", SearchMatchType.Exact, 0),
+                Triple("Xylophone $code", SearchMatchType.Prefix, 0),
+                Triple("arch $code", SearchMatchType.TokenPrefix, 0),
+                Triple("lopho", SearchMatchType.Contains, 0),
+                Triple("astal $code", SearchMatchType.Contains, 1),
+                Triple("x", SearchMatchType.TokenPrefix, 0),
+                Triple(code.replaceRange(2, 3, "0"), SearchMatchType.Fuzzy, 1),
+                Triple("xyloph0ne $code archive", SearchMatchType.Fuzzy, 1),
+                Triple("xyloph0ne $code arch1ve", SearchMatchType.Fuzzy, 2),
+            )
+            val terms = SearchPostings.document(title.normalized, subtitle.normalized).split(' ').toSet()
+            for ((raw, type, distance) in cases) {
+                val query = prepareSearchText(raw)
+                val ranked = rankPreparedSearchText(title, subtitle, query)
+                assertEquals(raw, type, ranked?.type)
+                assertEquals(raw, distance, ranked?.distance)
+                if (type == SearchMatchType.Fuzzy && query.words.size > 1) {
+                    assertTrue(raw, kotlin.math.abs(title.normalized.length - query.normalized.length) <= 2)
+                    assertTrue(raw, com.iamskorpz.watchioiptv.data.library.fuzzySearchPieces(query.normalized)
+                        .any(title.normalized::contains))
+                } else {
+                    val clauses = if (type == SearchMatchType.Fuzzy) SearchPostings.fuzzy(query) else SearchPostings.strong(query)
+                    assertTrue(raw, clauses.any { clause ->
+                        clause.split(' ').all { term ->
+                            if (term.endsWith('*')) terms.any { it.startsWith(term.dropLast(1)) } else term in terms
+                        }
+                    })
+                }
+            }
+        }
+    }
 }

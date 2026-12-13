@@ -26,6 +26,9 @@ import com.iamskorpz.watchioiptv.domain.model.StreamFormat
 import com.iamskorpz.watchioiptv.domain.repository.FavoriteItem
 import com.iamskorpz.watchioiptv.domain.repository.HistoryItem
 import com.iamskorpz.watchioiptv.domain.repository.SettingsRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -117,6 +120,40 @@ class SearchAndMyListRepositoryTest {
                 assertEquals(query, legacy.search(provider, query, SearchScope.Global), repository.search(provider, query, SearchScope.Global))
             }
         }
+    }
+
+    @Test fun sidecarSearchWaitsForInFlightMutationAndReadsTheNewGeneration() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        database.vodDao().upsertAll(listOf(movie(provider.value, "old", "Orbital News")))
+        val generation = SearchCatalogGeneration()
+        val repository = SearchRepository(
+            database, settings, indexContext = isolatedSearchContext(), mode = SearchBackendMode.Indexed,
+            generation = generation,
+        )
+        assertEquals(listOf("old"), repository.indexedPage(provider, "orbital news", SearchScope.Movies, 5)
+            .phase.results.movies.map { it.contentId })
+
+        val finishWrite = CompletableDeferred<Unit>()
+        val writer = async(start = CoroutineStart.UNDISPATCHED) {
+            generation.mutate {
+                finishWrite.await()
+                database.vodDao().upsertAll(listOf(
+                    movie(provider.value, "old", "Renamed Feature"),
+                    movie(provider.value, "new", "Orbital News"),
+                ))
+            }
+        }
+        val search = async(start = CoroutineStart.UNDISPATCHED) {
+            repository.indexedPage(provider, "orbit0l news", SearchScope.Movies, 5)
+        }
+        try {
+            assertTrue(!search.isCompleted)
+        } finally {
+            finishWrite.complete(Unit)
+        }
+        writer.await()
+        assertEquals(listOf("new"), search.await().phase.results.movies.map { it.contentId })
     }
 
     @Test fun corruptSidecarFallsBackThenRebuildsWithoutLosingCanonicalRows() = runBlocking {

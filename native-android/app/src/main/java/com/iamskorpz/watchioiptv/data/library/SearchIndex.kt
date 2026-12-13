@@ -251,10 +251,15 @@ internal class SearchIndex(private val context: Context) {
                 args += (length - threshold..length + threshold).fold(0L) { mask, n -> mask or (1L shl n.coerceAtMost(62)) }.toString()
                 "OR (word_lengths & CAST(? AS INTEGER)) != 0"
             } else ""
-            val matches = SearchPostings.fuzzy(query)
+            // Multi-word fuzzy matches compare only the entire title. Apply its length band first.
+            val matches = if (query.words.size == 1) SearchPostings.fuzzy(query) else emptyList()
             args += matches
             val candidates = if (matches.isEmpty()) "" else "AND ordinal IN (${matchUnion(matches.size)})"
-            val indexHint = if (matches.isEmpty()) "" else "NOT INDEXED"
+            val indexHint = when {
+                matches.isNotEmpty() -> "NOT INDEXED"
+                tokenLengths.isEmpty() -> "INDEXED BY entries_by_length"
+                else -> ""
+            }
             val pieces = fuzzySearchPieces(query.normalized)
             val pieceFilter = if (pieces.isEmpty()) "" else pieces.joinToString(" OR ", "AND (", ")") {
                 args += it
@@ -283,8 +288,9 @@ internal class SearchIndex(private val context: Context) {
         return window.sorted().map { it.second } to examined
     }
 
+    // The enclosing IN tests membership, so duplicate docids do not need a separate union sort.
     private fun matchUnion(clauses: Int): String =
-        List(clauses) { "SELECT docid FROM postings WHERE postings MATCH ?" }.joinToString(" UNION ")
+        List(clauses) { "SELECT docid FROM postings WHERE postings MATCH ?" }.joinToString(" UNION ALL ")
 
     private fun wordLengthMask(title: String): Long {
         var length = 0
