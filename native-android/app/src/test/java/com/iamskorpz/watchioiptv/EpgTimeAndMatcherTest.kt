@@ -5,6 +5,7 @@ import com.iamskorpz.watchioiptv.core.database.LiveStreamEntity
 import com.iamskorpz.watchioiptv.core.database.M3uItemEntity
 import com.iamskorpz.watchioiptv.core.security.SensitiveUrlMasker
 import com.iamskorpz.watchioiptv.data.epg.EpgChannelMatcher
+import com.iamskorpz.watchioiptv.data.epg.EpgMatchIndex
 import com.iamskorpz.watchioiptv.data.epg.GuideProgramme
 import com.iamskorpz.watchioiptv.data.epg.XmlTvParser
 import org.junit.Assert.assertEquals
@@ -47,6 +48,28 @@ class EpgTimeAndMatcherTest {
         )
         assertEquals("foxbusiness.us", matcher.match(null, "Fox Business HD US", channelsWithId))
         assertEquals("skypremier.uk", matcher.match(null, "UK | SKY CINEMA PREMIERE FHD", channelsWithId))
+    }
+
+    @Test
+    fun exactIdWinsAndAmbiguousDisplayNamesStayUnassigned() {
+        val channels = listOf(channel("north", "News"), channel("south", "News"))
+        val index = EpgMatchIndex(channels)
+        assertNull(index.match(null, "News"))
+        assertNull(index.match(null, "NEWS"))
+        assertNull(EpgChannelMatcher().match(null, "News", channels))
+        assertEquals("south", index.match("south", "News"))
+    }
+
+    @Test
+    fun handlesClockChangesAndMidnightAsAbsoluteTimes() {
+        val start = requireNotNull(parser.parseXmlTvTime("20261101013000 -0400"))
+        val end = requireNotNull(parser.parseXmlTvTime("20261101013000 -0500"))
+        assertEquals(3_600_000L, end - start)
+        val midnight = requireNotNull(parser.parseXmlTvTime("20261214000000 +0100"))
+        val previous = requireNotNull(parser.parseXmlTvTime("20261213235900 +0100"))
+        assertEquals(60_000L, midnight - previous)
+        assertNull(parser.parseXmlTvTime("20260230010000 +0000"))
+        assertNull(parser.parseXmlTvTime("20260101010000 +0160"))
     }
 
     @Test

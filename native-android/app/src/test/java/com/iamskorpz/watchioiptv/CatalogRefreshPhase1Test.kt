@@ -1626,6 +1626,9 @@ class CatalogRefreshPhase1Test {
         override suspend fun deleteSource(providerId: String, sourceId: String) { sources.remove(providerId to sourceId) }
         override suspend fun upsertStagedChannels(channels: List<EpgImportChannelEntity>) = Unit
         override suspend fun upsertStagedProgrammes(programmes: List<EpgImportProgrammeEntity>) = Unit
+        override suspend fun publishStagedChannels(providerId: String, sessionId: String) = Unit
+        override suspend fun publishMissingChannels(providerId: String, sessionId: String) = Unit
+        override suspend fun publishStagedProgrammes(providerId: String, sessionId: String) = Unit
         override suspend fun deleteStagedChannels(sessionId: String) = Unit
         override suspend fun deleteStagedProgrammes(sessionId: String) = Unit
         override suspend fun deleteChannels(providerId: String) = Unit

@@ -669,28 +669,41 @@ interface EpgDao {
     @Query("DELETE FROM epg_programmes WHERE providerId = :providerId AND (endTimeEpochMs < :minEndEpochMs OR startTimeEpochMs > :maxStartEpochMs)")
     suspend fun prune(providerId: String, minEndEpochMs: Long, maxStartEpochMs: Long): Int
 
+    @Query("""
+        INSERT INTO epg_channels (providerId, epgChannelId, displayName, normalizedName, iconUrl, updatedAtEpochMs)
+        SELECT providerId, epgChannelId, displayName, normalizedName, iconUrl, updatedAtEpochMs
+        FROM epg_import_channels WHERE sessionId = :sessionId AND providerId = :providerId
+    """)
+    suspend fun publishStagedChannels(providerId: String, sessionId: String)
+
+    @Query("""
+        INSERT OR IGNORE INTO epg_channels (providerId, epgChannelId, displayName, normalizedName, iconUrl, updatedAtEpochMs)
+        SELECT providerId, epgChannelId, epgChannelId, lower(epgChannelId), NULL, max(updatedAtEpochMs)
+        FROM epg_import_programmes
+        WHERE sessionId = :sessionId AND providerId = :providerId
+        GROUP BY providerId, epgChannelId
+    """)
+    suspend fun publishMissingChannels(providerId: String, sessionId: String)
+
+    @Query("""
+        INSERT INTO epg_programmes (
+            providerId, epgChannelId, programmeId, title, description, startTimeEpochMs, endTimeEpochMs, updatedAtEpochMs
+        )
+        SELECT providerId, epgChannelId, programmeId, title, description, startTimeEpochMs, endTimeEpochMs, updatedAtEpochMs
+        FROM epg_import_programmes WHERE sessionId = :sessionId AND providerId = :providerId
+    """)
+    suspend fun publishStagedProgrammes(providerId: String, sessionId: String)
+
     @Transaction
-    suspend fun replaceFromStaging(providerId: String, sessionId: String, batchSize: Int) {
+    suspend fun replaceFromStaging(providerId: String, sessionId: String) {
         deleteProgrammes(providerId)
         deleteChannels(providerId)
-        var channelOffset = 0
-        while (true) {
-            val batch = getStagedChannelBatch(sessionId, batchSize, channelOffset)
-            if (batch.isEmpty()) break
-            upsertChannels(batch.map { it.toFinalEntity() })
-            channelOffset += batch.size
-        }
-        var programmeOffset = 0
-        while (true) {
-            val batch = getStagedProgrammeBatch(sessionId, batchSize, programmeOffset)
-            if (batch.isEmpty()) break
-            upsertProgrammes(batch.map { it.toFinalEntity() })
-            programmeOffset += batch.size
-        }
+        publishStagedChannels(providerId, sessionId)
+        publishMissingChannels(providerId, sessionId)
+        publishStagedProgrammes(providerId, sessionId)
         deleteStagedProgrammes(sessionId)
         deleteStagedChannels(sessionId)
     }
-
     @Upsert
     suspend fun upsertChannels(channels: List<EpgChannelEntity>)
 

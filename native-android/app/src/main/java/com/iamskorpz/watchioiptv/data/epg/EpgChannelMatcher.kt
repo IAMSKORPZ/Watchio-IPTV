@@ -16,22 +16,22 @@ class EpgChannelMatcher {
         val id = primaryId?.trim()?.takeIf { it.isNotBlank() }
         if (id != null) {
             channels.firstOrNull { it.epgChannelId == id }?.let { return it.epgChannelId }
-            channels.firstOrNull { it.epgChannelId.equals(id, ignoreCase = true) }?.let { return it.epgChannelId }
+            val ids = channels.filter { it.epgChannelId.equals(id, ignoreCase = true) }
+            if (ids.isNotEmpty()) return ids.singleOrNull()?.epgChannelId
         }
-        channels.firstOrNull { it.displayName == displayName }?.let { return it.epgChannelId }
-        channels.firstOrNull { it.displayName.equals(displayName, ignoreCase = true) }?.let { return it.epgChannelId }
+        val exact = channels.filter { it.displayName == displayName }
+        if (exact.isNotEmpty()) return exact.singleOrNull()?.epgChannelId
+        val folded = channels.filter { it.displayName.equals(displayName, ignoreCase = true) }
+        if (folded.isNotEmpty()) return folded.singleOrNull()?.epgChannelId
         val normalized = TextNormalizer.normalizeForSearch(displayName)
-        channels.firstOrNull { it.normalizedName == normalized }?.let { return it.epgChannelId }
+        val normalizedMatches = channels.filter { it.normalizedName == normalized }
+        if (normalizedMatches.isNotEmpty()) return normalizedMatches.singleOrNull()?.epgChannelId
         val compact = compact(displayName)
-        if (compact.isNotBlank()) {
-            val nameMatches = channels.filter { compact(it.displayName) == compact }
-            nameMatches.singleOrNull()?.let { return it.epgChannelId }
-            val idMatches = channels.filter { compactId(it.epgChannelId) == compact }
-            idMatches.singleOrNull()?.let { return it.epgChannelId }
-        }
-        return null
+        if (compact.isEmpty()) return null
+        val names = channels.filter { compact(it.displayName) == compact }
+        if (names.isNotEmpty()) return names.singleOrNull()?.epgChannelId
+        return channels.singleOrNull { compactId(it.epgChannelId) == compact }?.epgChannelId
     }
-
     fun compact(value: String): String =
         TextNormalizer.normalizeForSearch(value)
             .replace(Regex("\\b(uk|us|ca|fr|de|es|it|tr|ar|ie|au|nz|pl|ex|al|nl|be|pt|gr)\\b"), "")
@@ -49,29 +49,35 @@ class EpgMatchIndex(
     private val matcher: EpgChannelMatcher = EpgChannelMatcher(),
 ) {
     private val byExactId = channels.associateBy { it.epgChannelId }
-    private val byLowerId = channels.associateBy { it.epgChannelId.lowercase() }
-    private val byExactName = channels.associateBy { it.displayName }
-    private val byLowerName = channels.associateBy { it.displayName.lowercase() }
-    private val byNormalizedName = channels.associateBy { it.normalizedName }
-    private val byCompactName = channels
-        .groupBy { matcher.compact(it.displayName) }
-        .mapValues { (_, rows) -> rows.singleOrNull()?.epgChannelId }
-    private val byCompactId = channels
-        .groupBy { matcher.compactId(it.epgChannelId) }
-        .mapValues { (_, rows) -> rows.singleOrNull()?.epgChannelId }
+    private val byLowerId = uniqueIds(channels) { it.epgChannelId.lowercase() }
+    private val byExactName = uniqueIds(channels) { it.displayName }
+    private val byLowerName = uniqueIds(channels) { it.displayName.lowercase() }
+    private val byNormalizedName = uniqueIds(channels) { it.normalizedName }
+    private val byCompactName = uniqueIds(channels) { matcher.compact(it.displayName) }
+    private val byCompactId = uniqueIds(channels) { matcher.compactId(it.epgChannelId) }
 
+    private fun uniqueIds(channels: List<EpgChannelEntity>, key: (EpgChannelEntity) -> String): Map<String, String?> =
+        buildMap {
+            for (channel in channels) {
+                val name = key(channel)
+                put(name, if (containsKey(name)) null else channel.epgChannelId)
+            }
+        }
     fun match(primaryId: String?, displayName: String): String? {
         val id = primaryId?.trim()?.takeIf { it.isNotBlank() }
         if (id != null) {
             byExactId[id]?.let { return it.epgChannelId }
-            byLowerId[id.lowercase()]?.let { return it.epgChannelId }
+            val foldedId = id.lowercase()
+            if (foldedId in byLowerId) return byLowerId[foldedId]
         }
-        byExactName[displayName]?.let { return it.epgChannelId }
-        byLowerName[displayName.lowercase()]?.let { return it.epgChannelId }
-        byNormalizedName[TextNormalizer.normalizeForSearch(displayName)]?.let { return it.epgChannelId }
+        if (displayName in byExactName) return byExactName[displayName]
+        val folded = displayName.lowercase()
+        if (folded in byLowerName) return byLowerName[folded]
+        val normalized = TextNormalizer.normalizeForSearch(displayName)
+        if (normalized in byNormalizedName) return byNormalizedName[normalized]
         val compact = matcher.compact(displayName)
         if (compact.isNotBlank()) {
-            byCompactName[compact]?.let { return it }
+            if (compact in byCompactName) return byCompactName[compact]
             byCompactId[compact]?.let { return it }
         }
         return null

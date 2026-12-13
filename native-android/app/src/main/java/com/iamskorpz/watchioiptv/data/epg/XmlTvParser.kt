@@ -1,34 +1,71 @@
 package com.iamskorpz.watchioiptv.data.epg
 
+import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
-import java.util.Calendar
-import java.util.TimeZone
+import java.time.DateTimeException
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 
-class XmlTvParser {
+class XmlTvParser(private val maxDecodedBytes: Long = 512L * 1024 * 1024) {
+    init {
+        require(maxDecodedBytes > 0)
+    }
     suspend fun parse(
         inputStream: InputStream,
         onChannel: suspend (EpgChannel) -> Unit,
         onProgramme: suspend (EpgProgramme) -> Unit,
     ): Pair<Int, Int> {
         val parser = XmlPullParserFactory.newInstance().newPullParser()
-        parser.setInput(inputStream, Charsets.UTF_8.name())
+        val context = currentCoroutineContext()
+        if (parser.getFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL)) {
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        }
+        parser.setInput(object : FilterInputStream(inputStream) {
+            private var remaining = maxDecodedBytes
+
+            override fun read(): Int {
+                context.ensureActive()
+                val byte = inputStream.read()
+                if (byte >= 0) consume(1)
+                return byte
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                context.ensureActive()
+                val read = inputStream.read(buffer, offset, minOf(length.toLong(), remaining.coerceAtMost(Int.MAX_VALUE.toLong()) + 1).toInt())
+                if (read > 0) consume(read)
+                return read
+            }
+
+            private fun consume(count: Int) {
+                remaining -= count
+                if (remaining < 0) throw IOException("Decoded XMLTV exceeds the import size limit.")
+            }
+        }, null)
+        var event = parser.eventType
+        while (event != XmlPullParser.START_TAG && event != XmlPullParser.END_DOCUMENT) {
+            event = parser.nextToken()
+            require(event != XmlPullParser.DOCDECL) { "XMLTV document types are disabled." }
+        }
+        require(event == XmlPullParser.START_TAG && parser.name == "tv") { "Invalid XMLTV root." }
+        val digest = MessageDigest.getInstance("SHA-256")
         var channels = 0
         var programmes = 0
-        var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             currentCoroutineContext().ensureActive()
-            if (event == XmlPullParser.START_TAG) {
+            if (event == XmlPullParser.START_TAG && parser.depth == 2) {
                 when (parser.name) {
                     "channel" -> parseChannel(parser)?.let {
                         onChannel(it)
                         channels++
                     }
-                    "programme" -> parseProgramme(parser)?.let {
+                    "programme" -> parseProgramme(parser, digest)?.let {
                         onProgramme(it)
                         programmes++
                     }
@@ -44,19 +81,20 @@ class XmlTvParser {
         var displayName: String? = null
         var icon: String? = null
         var event = parser.next()
-        while (!(event == XmlPullParser.END_TAG && parser.name == "channel")) {
-            if (event == XmlPullParser.START_TAG) {
+        while (!(event == XmlPullParser.END_TAG && parser.depth == 2 && parser.name == "channel")) {
+            if (event == XmlPullParser.START_TAG && parser.depth == 3) {
                 when (parser.name) {
                     "display-name" -> if (displayName == null) displayName = parser.nextText().trim().takeIf { it.isNotBlank() }
                     "icon" -> icon = parser.getAttributeValue(null, "src")?.trim()?.takeIf { it.isNotBlank() }
                 }
             }
+            check(event != XmlPullParser.END_DOCUMENT) { "Truncated XMLTV entry." }
             event = parser.next()
         }
         return EpgChannel(id, displayName ?: id, icon)
     }
 
-    private fun parseProgramme(parser: XmlPullParser): EpgProgramme? {
+    private fun parseProgramme(parser: XmlPullParser, digest: MessageDigest): EpgProgramme? {
         val channel = parser.getAttributeValue(null, "channel")?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val start = parseXmlTvTime(parser.getAttributeValue(null, "start")) ?: return null
         val stop = parseXmlTvTime(parser.getAttributeValue(null, "stop")) ?: return null
@@ -64,20 +102,21 @@ class XmlTvParser {
         var title: String? = null
         var desc: String? = null
         var event = parser.next()
-        while (!(event == XmlPullParser.END_TAG && parser.name == "programme")) {
-            if (event == XmlPullParser.START_TAG) {
+        while (!(event == XmlPullParser.END_TAG && parser.depth == 2 && parser.name == "programme")) {
+            if (event == XmlPullParser.START_TAG && parser.depth == 3) {
                 when (parser.name) {
                     "title" -> if (title == null) title = parser.nextText().collapse()
                     "desc" -> if (desc == null) desc = parser.nextText().collapse()
                     else -> skipTag(parser)
                 }
             }
+            check(event != XmlPullParser.END_DOCUMENT) { "Truncated XMLTV entry." }
             event = parser.next()
         }
         val safeTitle = title?.takeIf { it.isNotBlank() } ?: "Untitled"
         return EpgProgramme(
             channelId = channel,
-            programmeId = programmeId(channel, start, stop, safeTitle),
+            programmeId = programmeId(digest, channel, start, stop, safeTitle),
             title = safeTitle,
             description = desc?.takeIf { it.isNotBlank() },
             startEpochMs = start,
@@ -91,41 +130,45 @@ class XmlTvParser {
             when (parser.next()) {
                 XmlPullParser.START_TAG -> depth++
                 XmlPullParser.END_TAG -> depth--
+                XmlPullParser.END_DOCUMENT -> error("Truncated XMLTV element.")
             }
         }
     }
 
     fun parseXmlTvTime(value: String?): Long? {
-        val match = Regex("^(\\d{14})(?:\\s*([+-])(\\d{2})(\\d{2}))?").find(value?.trim().orEmpty()) ?: return null
+        val match = timestamp.matchEntire(value?.trim().orEmpty()) ?: return null
         val raw = match.groupValues[1]
-        val year = raw.substring(0, 4).toInt()
-        val month = raw.substring(4, 6).toInt()
-        val day = raw.substring(6, 8).toInt()
-        val hour = raw.substring(8, 10).toInt()
-        val minute = raw.substring(10, 12).toInt()
-        val second = raw.substring(12, 14).toInt()
-        val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-            isLenient = false
-            clear()
-            set(year, month - 1, day, hour, minute, second)
+        return try {
+            val time = LocalDateTime.of(
+                raw.substring(0, 4).toInt(), raw.substring(4, 6).toInt(), raw.substring(6, 8).toInt(),
+                raw.substring(8, 10).toInt(), raw.substring(10, 12).toInt(), raw.substring(12, 14).toInt(),
+            )
+            val hours = match.groups[3]?.value?.toInt() ?: 0
+            val minutes = match.groups[4]?.value?.toInt() ?: 0
+            if (minutes > 59) return null
+            val seconds = (hours * 3600 + minutes * 60) * if (match.groupValues[2] == "-") -1 else 1
+            time.toEpochSecond(ZoneOffset.ofTotalSeconds(seconds)) * 1000
+        } catch (_: DateTimeException) {
+            null
         }
-        val baseMillis = try {
-            utc.timeInMillis
-        } catch (_: IllegalArgumentException) {
-            return null
-        }
-        val sign = match.groups[2]?.value ?: return baseMillis
-        val hours = match.groupValues[3].toInt()
-        val minutes = match.groupValues[4].toInt()
-        val offsetMillis = (hours * 3_600_000L + minutes * 60_000L) * if (sign == "+") 1 else -1
-        return baseMillis - offsetMillis
     }
 
-    private fun programmeId(channel: String, start: Long, stop: Long, title: String): String =
-        sha256("$channel|$start|$stop|${title.trim().lowercase()}").take(32)
+    private fun programmeId(digest: MessageDigest, channel: String, start: Long, stop: Long, title: String): String {
+        val hash = digest.digest("$channel|$start|$stop|${title.trim().lowercase()}".toByteArray(Charsets.UTF_8))
+        return buildString(32) {
+            for (index in 0 until 16) {
+                val byte = hash[index].toInt() and 0xff
+                append(hex[byte ushr 4])
+                append(hex[byte and 15])
+            }
+        }
+    }
 
-    private fun String.collapse(): String = replace(Regex("\\s+"), " ").trim()
+    private fun String.collapse(): String = replace(whitespace, " ").trim()
 
-    private fun sha256(value: String): String =
-        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    private companion object {
+        val timestamp = Regex("""(\d{14})(?:\s*([+-])(\d{2}):?(\d{2})|\s*Z)?""")
+        val whitespace = Regex("\\s+")
+        const val hex = "0123456789abcdef"
+    }
 }

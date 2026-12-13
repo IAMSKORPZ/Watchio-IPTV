@@ -132,6 +132,18 @@ class EpgRepositoryInstrumentedTest {
     }
 
     @Test
+    fun rejectsUnsafeTruncatedAndOversizedXml() = runBlocking {
+        val unsafe = """<!DOCTYPE tv [<!ENTITY read SYSTEM "file:///invalid">]><tv><channel id="x"><display-name>&read;</display-name></channel></tv>"""
+        val truncated = """<tv><channel id="x"><display-name>Start</display-name>"""
+        for (document in listOf(unsafe, truncated)) {
+            val parser = com.iamskorpz.watchioiptv.data.epg.XmlTvParser()
+            assertTrue(runCatching { parser.parse(document.byteInputStream(), {}, {}) }.isFailure)
+        }
+        val bounded = com.iamskorpz.watchioiptv.data.epg.XmlTvParser(128)
+        assertTrue(runCatching { bounded.parse(xml().byteInputStream(), {}, {}) }.isFailure)
+    }
+
+    @Test
     fun repeatedRefreshReplacesGuideWithoutDuplicates() = runBlocking {
         repository.upsertCustomSource("p1", server.url("/guide.xml").toString())
         server.enqueue(xmlResponse(xml()))
