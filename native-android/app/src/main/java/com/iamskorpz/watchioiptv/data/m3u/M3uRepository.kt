@@ -13,6 +13,8 @@ import com.iamskorpz.watchioiptv.core.security.SensitiveUrlMasker
 import com.iamskorpz.watchioiptv.core.util.TextNormalizer
 import com.iamskorpz.watchioiptv.core.util.WatchioClock
 import com.iamskorpz.watchioiptv.data.epg.EpgSourceType
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
+import com.iamskorpz.watchioiptv.data.refresh.CatalogRefreshCoordinator
 import com.iamskorpz.watchioiptv.data.refresh.EmptyCatalogResponseException
 import com.iamskorpz.watchioiptv.domain.model.ContentType
 import com.iamskorpz.watchioiptv.domain.model.ProviderType
@@ -45,6 +47,7 @@ class M3uRepository(
     private val openLocalInputStream: suspend (String) -> InputStream?,
     private val parser: M3uParser = M3uParser(),
     private val batchSize: Int = 1_000,
+    private val searchGeneration: SearchCatalogGeneration? = null,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> database.withTransaction { block() } },
 ) {
     var onLiveUpdated: ((ProviderId) -> Unit)? = null
@@ -52,6 +55,16 @@ class M3uRepository(
     var onSeriesUpdated: ((ProviderId) -> Unit)? = null
     private val importMutex = Mutex()
     private var stagingRecovered = false
+    private val receipts = LinkedHashMap<String, PlaylistReceipt>()
+
+    private data class PlaylistReceipt(val url: String, val etag: String, val revision: Long)
+
+    private suspend fun recoverStaging() {
+        if (!stagingRecovered) {
+            database.m3uItemDao().deleteAbandonedStaging()
+            stagingRecovered = true
+        }
+    }
     private val _state = MutableStateFlow<M3uImportState>(M3uImportState.Idle)
     val state: StateFlow<M3uImportState> = _state.asStateFlow()
 
@@ -119,16 +132,49 @@ class M3uRepository(
             }
             _state.value = M3uImportState.Importing(M3uImportStage.OpeningPlaylist)
         }
+        recoverStaging()
+        val receipt = receipts.remove(providerId)?.takeIf {
+            !createProvider && replaceTypes == CatalogRefreshCoordinator.ALL_SECTIONS &&
+                it.url == playlistUrl && searchGeneration?.isCurrent(it.revision) == true
+        }
+        for (validator in listOfNotNull(receipt) + listOf(null)) {
+            val result = downloadPlaylist(
+                providerId, displayName, playlistUrl, userAgent, createProvider, replaceTypes, validator,
+            )
+            if (result != null) return@withLock result
+        }
+        error("Unable to validate playlist.")
+    }
+
+    private suspend fun downloadPlaylist(
+        providerId: String,
+        displayName: String,
+        playlistUrl: String,
+        userAgent: String?,
+        createProvider: Boolean,
+        replaceTypes: Set<ContentType>,
+        receipt: PlaylistReceipt?,
+    ): M3uImportState.Success? {
         val requestBuilder = Request.Builder().url(playlistUrl)
+        receipt?.let { requestBuilder.header("If-None-Match", it.etag) }
         userAgent?.trim()?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("User-Agent", it) }
         val call = okHttpClient.newCall(requestBuilder.build())
-        withProviderCancellation(call::cancel) {
+        return withProviderCancellation(call::cancel) {
             val response = try {
                 call.awaitProviderResponse()
             } catch (e: IOException) {
                 fail(M3uImportStage.OpeningPlaylist, "Unable to download playlist.", e, updateState = createProvider)
             }
             response.use {
+                if (it.code == 304 && receipt != null) {
+                    val responseTag = it.header("ETag")
+                    if (it.request.url == playlistUrl.toHttpUrlOrNull() &&
+                        (responseTag == null || responseTag == receipt.etag)
+                    ) {
+                        return@withProviderCancellation confirmUnchanged(providerId, receipt)
+                    }
+                    return@withProviderCancellation null
+                }
                 if (!it.isSuccessful) {
                     val rateLimitCause = if (it.code == 429) {
                         val retryAfter = it.header("Retry-After")?.trim()?.toLongOrNull()
@@ -139,11 +185,46 @@ class M3uRepository(
                     fail(M3uImportStage.OpeningPlaylist, "Unable to download playlist.", cause = rateLimitCause, updateState = createProvider)
                 }
                 val body = it.body ?: fail(M3uImportStage.OpeningPlaylist, "Playlist is empty.", updateState = createProvider)
-                body.byteStream().use { stream ->
+                val before = searchGeneration?.changes?.value
+                val result = body.byteStream().use { stream ->
                     importStream(providerId, displayName, ProviderType.M3uUrl, playlistUrl, stream, createProvider, replaceTypes)
                 }
+                val etag = it.header("ETag")?.takeIf { tag ->
+                    tag.length in 2..512 && tag.first() == '"' && tag.last() == '"'
+                }
+                if (etag != null && it.code == 200 && !it.cacheControl.noStore &&
+                    it.request.url == playlistUrl.toHttpUrlOrNull() &&
+                    it.headers.values("Vary").flatMap { vary -> vary.split(',') }
+                        .all { field -> field.trim().equals("Accept-Encoding", ignoreCase = true) } &&
+                    replaceTypes == CatalogRefreshCoordinator.ALL_SECTIONS && userAgent.isNullOrBlank() &&
+                    before != null && before.writers == 0 && searchGeneration?.isCurrent(before.revision + 2) == true
+                ) {
+                    if (receipts.size >= 32) receipts.remove(receipts.keys.first())
+                    receipts[providerId] = PlaylistReceipt(playlistUrl, etag, before.revision + 2)
+                }
+                result
             }
         }
+    }
+
+    private suspend fun confirmUnchanged(providerId: String, receipt: PlaylistReceipt): M3uImportState.Success? {
+        val generation = searchGeneration ?: return null
+        val now = clock.nowEpochMs()
+        val counts = database.withTransaction {
+            val existing = database.providerDao().findById(providerId) ?: return@withTransaction null
+            if (existing.type != ProviderType.M3uUrl.persisted || existing.serverUrl != receipt.url ||
+                !generation.isCurrent(receipt.revision)
+            ) return@withTransaction null
+            val counts = counts(providerId)
+            if (!generation.isCurrent(receipt.revision)) return@withTransaction null
+            database.providerDao().upsert(existing.copy(updatedAtEpochMs = now, lastRefreshAtEpochMs = now))
+            counts
+        } ?: return null
+        CatalogRefreshCoordinator.ALL_SECTIONS.forEach {
+            settingsRepository.setSectionRefreshEpochMs(ProviderId(providerId), it, now)
+        }
+        receipts[providerId] = receipt
+        return M3uImportState.Success(providerId, counts.liveCount, counts.movieCount, counts.seriesCount, emptySet())
     }
 
     private suspend fun importFileProvider(
@@ -159,6 +240,7 @@ class M3uRepository(
             }
             _state.value = M3uImportState.Importing(M3uImportStage.OpeningPlaylist)
         }
+        recoverStaging()
         val stream = openLocalInputStream(uri)
             ?: fail(M3uImportStage.OpeningPlaylist, "Playlist file is no longer available. Please select it again.", updateState = createProvider)
         stream.use {
@@ -281,6 +363,9 @@ class M3uRepository(
                 } else {
                     val existing = database.providerDao().findById(providerId)
                         ?: throw IllegalArgumentException("Provider not found.")
+                    check(existing.type == providerType.persisted && existing.serverUrl == source) {
+                        "Provider changed during playlist import."
+                    }
                     database.providerDao().upsert(
                         existing.copy(
                             updatedAtEpochMs = now,
@@ -308,14 +393,16 @@ class M3uRepository(
                 }
                 items.deleteStaged(sessionId)
                 headerEpgUrl?.trim()?.takeIf { it.isNotBlank() }?.let { epgUrl ->
-                    database.epgDao().upsertSource(
+                    val epg = database.epgDao()
+                    val previous = epg.getSources(providerId).firstOrNull { it.sourceId == "m3u_header" }
+                    if (previous?.url != epgUrl) epg.upsertSource(
                         EpgSourceEntity(
                             providerId = providerId,
                             sourceId = "m3u_header",
                             sourceType = EpgSourceType.M3uHeader.persisted,
                             url = epgUrl,
-                            enabled = true,
-                            priority = 10,
+                            enabled = previous?.enabled ?: true,
+                            priority = previous?.priority ?: 10,
                             lastRefreshAtEpochMs = null,
                             lastSuccessAtEpochMs = null,
                             lastErrorAtEpochMs = null,
@@ -324,7 +411,7 @@ class M3uRepository(
                             lastModified = null,
                             channelCount = 0,
                             programmeCount = 0,
-                            createdAtEpochMs = now,
+                            createdAtEpochMs = previous?.createdAtEpochMs ?: now,
                             updatedAtEpochMs = now,
                         ),
                     )

@@ -13,10 +13,14 @@ import com.iamskorpz.watchioiptv.core.security.ProviderCredentialStore
 import com.iamskorpz.watchioiptv.core.security.SecretStore
 import com.iamskorpz.watchioiptv.core.util.WatchioClock
 import com.iamskorpz.watchioiptv.data.epg.EpgRepository
+import com.iamskorpz.watchioiptv.data.epg.EpgRefreshCoordinator
 import com.iamskorpz.watchioiptv.domain.model.ProviderType
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -105,6 +109,26 @@ class EpgRepositoryInstrumentedTest {
         server.enqueue(MockResponse().setResponseCode(304))
         val notModified = repository.refresh("p1")
         assertEquals(2, notModified.programmeCount)
+    }
+
+    @Test
+    fun coalescedEpgRefreshCannotPublishAgainstReplacedSource() = runBlocking {
+        repository.upsertCustomSource("p1", server.url("/old.xml").toString())
+        val coordinator = EpgRefreshCoordinator(database, repository)
+        server.enqueue(xmlResponse(xml()).setBodyDelay(2, TimeUnit.SECONDS))
+        val first = async(start = CoroutineStart.UNDISPATCHED) { runCatching { coordinator.refreshProvider("p1") } }
+        assertEquals("/old.xml", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+        val joined = async(start = CoroutineStart.UNDISPATCHED) { runCatching { coordinator.refreshProvider("p1") } }
+        repository.upsertCustomSource("p1", server.url("/new.xml").toString())
+        assertTrue(first.await().isFailure)
+        assertTrue(joined.await().isFailure)
+        assertEquals(1, server.requestCount)
+        assertEquals(0, database.epgDao().programmeCount("p1"))
+        assertEquals(server.url("/new.xml").toString(), database.epgDao().getEnabledSource("p1")?.url)
+
+        server.enqueue(xmlResponse(xml()))
+        assertEquals(2, coordinator.refreshProvider("p1").programmeCount)
+        assertEquals("/new.xml", server.takeRequest(5, TimeUnit.SECONDS)?.path)
     }
 
     @Test

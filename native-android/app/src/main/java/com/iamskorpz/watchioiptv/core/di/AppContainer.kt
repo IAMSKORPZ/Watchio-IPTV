@@ -181,6 +181,7 @@ class AppContainer(context: Context) {
         settingsRepository = settingsRepository,
         clock = SystemWatchioClock,
         runInTransaction = { block -> searchGeneration.mutate { database.withTransaction { block() } } },
+        searchGeneration = searchGeneration,
         openLocalInputStream = { uri -> appContext.contentResolver.openInputStream(uri.toUri()) },
     )
     val catalogRefreshCoordinator = CatalogRefreshCoordinator(

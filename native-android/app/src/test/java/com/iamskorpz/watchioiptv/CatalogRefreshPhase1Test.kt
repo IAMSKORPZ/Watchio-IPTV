@@ -90,7 +90,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -338,6 +340,42 @@ class CatalogRefreshPhase1Test {
         assertTrue(results.all { it is CatalogRefreshResult.Success && it.liveCount == 3 })
         assertEquals(1, results.count { it is CatalogRefreshResult.Success && !it.coalesced })
         assertEquals(4, results.count { it is CatalogRefreshResult.Success && it.coalesced })
+    }
+
+    @Test
+    fun providerCancellationClearsActiveStateAndAllowsRetry() = runBlocking {
+        enqueueXtreamCatalog(live = 2, movies = 2, series = 2)
+        val added = xtreamRepository.addProvider(xtreamInput())
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.contains("action=get_live_streams") && requests.incrementAndGet() == 1) {
+                    started.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+                return xtreamDispatcherResponse(path, live = 3, movies = 2, series = 2)
+            }
+        }
+
+        val first = async(Dispatchers.IO) {
+            runCatching { coordinator.refreshLive(added.providerId) }
+        }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            assertTrue(coordinator.isRefreshing(added.providerId))
+            withTimeout(5_000) { coordinator.cancelProviderRefreshes(added.providerId) }
+            assertTrue(first.await().exceptionOrNull() is CancellationException)
+            assertFalse(coordinator.isRefreshing(added.providerId))
+        } finally {
+            release.countDown()
+        }
+
+        val result = coordinator.refreshLive(added.providerId)
+        assertTrue(result is CatalogRefreshResult.Success)
+        assertEquals(2, requests.get())
     }
 
     @Test
