@@ -190,7 +190,8 @@ class M3uRepository(
                     importStream(providerId, displayName, ProviderType.M3uUrl, playlistUrl, stream, createProvider, replaceTypes)
                 }
                 val etag = it.header("ETag")?.takeIf { tag ->
-                    tag.length in 2..512 && tag.first() == '"' && tag.last() == '"'
+                    tag.length in 2..512 && tag.first() == '"' && tag.last() == '"' &&
+                        tag.substring(1, tag.lastIndex).all { char -> char in '!'..'~' && char != '"' }
                 }
                 if (etag != null && it.code == 200 && !it.cacheControl.noStore &&
                     it.request.url == playlistUrl.toHttpUrlOrNull() &&
