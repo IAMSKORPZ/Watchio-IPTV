@@ -11,6 +11,7 @@ import com.iamskorpz.watchioiptv.core.database.SeriesEntity
 import com.iamskorpz.watchioiptv.core.database.TmdbTrailerCacheEntity
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.model.ProviderId
+import com.iamskorpz.watchioiptv.core.network.DetailRequests
 import com.iamskorpz.watchioiptv.core.security.ProviderCredentialStore
 import com.iamskorpz.watchioiptv.core.util.MediaTitleNormalizer
 import com.iamskorpz.watchioiptv.core.util.TextNormalizer
@@ -29,6 +30,7 @@ import com.iamskorpz.watchioiptv.domain.repository.HistoryRepository
 import com.iamskorpz.watchioiptv.domain.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -363,7 +365,12 @@ class SeriesRepository(
         }
     }
 
-    suspend fun details(series: WatchioSeriesItem): SeriesDetails = withContext(ioDispatcher) {
+    private val detailRequests = DetailRequests<SeriesDetails>()
+
+    suspend fun details(series: WatchioSeriesItem): SeriesDetails =
+        detailRequests.load(series.providerId, series.id) { readDetails(series) }
+
+    private suspend fun readDetails(series: WatchioSeriesItem): SeriesDetails = withContext(ioDispatcher) {
         val cachedSeries = database.seriesDao().find(series.providerId.value, series.id)
         val cachedSeasons = database.seriesDao().getSeasons(series.providerId.value, series.id)
         val cachedEpisodes = database.episodeDao().getBySeries(series.providerId.value, series.id)
@@ -376,15 +383,17 @@ class SeriesRepository(
         if (!hasFreshCache && series.providerType == ProviderType.Xtream) {
             if (cachedEpisodes.isNotEmpty()) {
                 runCatching { loadXtreamDetails(series, preserveExistingOnEmpty = true) }
+                    .onFailure { if (it is CancellationException) throw it }
             } else {
                 loadXtreamDetails(series, preserveExistingOnEmpty = false)
             }
         } else if (cachedEpisodes.isEmpty() && series.providerType != ProviderType.Xtream) {
             cacheM3uDetails(series)
         }
-        val finalSeries = database.seriesDao().find(series.providerId.value, series.id) ?: cachedSeries
-        val finalEpisodes = database.episodeDao().getBySeries(series.providerId.value, series.id)
-        val finalSeasons = database.seriesDao().getSeasons(series.providerId.value, series.id)
+        val loaded = !hasFreshCache && (series.providerType == ProviderType.Xtream || cachedEpisodes.isEmpty())
+        val finalSeries = if (loaded) database.seriesDao().find(series.providerId.value, series.id) ?: cachedSeries else cachedSeries
+        val finalEpisodes = if (loaded) database.episodeDao().getBySeries(series.providerId.value, series.id) else cachedEpisodes
+        val finalSeasons = if (loaded) database.seriesDao().getSeasons(series.providerId.value, series.id) else cachedSeasons
         val histories = historyRepository.recent(series.providerId)
         val episodes = finalEpisodes.map { it.toEpisode(series.providerType, histories) }
         val seasons = synthesizeSeasons(series.providerId, series.id, finalSeasons, finalEpisodes)
@@ -441,7 +450,10 @@ class SeriesRepository(
         val response = runCatching {
             retrofitFactory(base).create(XtreamApi::class.java)
                 .seriesInfo(credentials.username, credentials.password, seriesId = series.id)
-        }.getOrElse { throw IllegalStateException("Unable to load series details.", it) }
+        }.getOrElse {
+            if (it is CancellationException) throw it
+            throw IllegalStateException("Unable to load series details.", it)
+        }
         val now = clock.nowEpochMs()
         val updated = response.info.toSeriesEntity(series, now)
         val episodes = response.episodes.flatMap { (seasonKey, list) ->
@@ -453,7 +465,13 @@ class SeriesRepository(
         }
         val seasons = synthesizeSeasonEntities(series.providerId, series.id, response.seasons, episodes, now)
         val change = SearchCatalogueDelta(series.providerId, ContentType.Series, setOf(series.id))
-        searchGeneration.mutate(change) { database.seriesDao().replaceDetails(series.providerId.value, updated, seasons, episodes) }
+        searchGeneration.mutate(change) {
+            val current = database.providerDao().findById(series.providerId.value)
+            check(current?.serverUrl == base && current.type == provider.type &&
+                credentialStore.getXtreamCredentials(series.providerId.value) == credentials
+            ) { "Series provider changed during refresh." }
+            database.seriesDao().replaceDetails(series.providerId.value, updated, seasons, episodes)
+        }
     }
 
     private suspend fun cacheM3uDetails(series: WatchioSeriesItem) {
@@ -522,7 +540,7 @@ class SeriesRepository(
             videos.firstOrNull { it.site == "YouTube" && it.type == "Trailer" && it.official == true }
                 ?: videos.firstOrNull { it.site == "YouTube" && it.type == "Trailer" }
                 ?: videos.firstOrNull { it.site == "YouTube" }
-        }.getOrNull()?.key?.also { database.movieDetailDao().upsertTrailer(TmdbTrailerCacheEntity(tmdbId.toString(), "tv", it, now)) }
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()?.key?.also { database.movieDetailDao().upsertTrailer(TmdbTrailerCacheEntity(tmdbId.toString(), "tv", it, now)) }
     }
 
     private fun CategoryEntity.toSeriesCategory() = SeriesCategory(categoryId, name, SeriesCategoryKind.Provider, categoryId)
