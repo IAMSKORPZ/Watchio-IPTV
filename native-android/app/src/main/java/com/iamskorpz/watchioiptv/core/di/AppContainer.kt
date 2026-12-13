@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.core.net.toUri
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
+import androidx.room.withTransaction
 import com.iamskorpz.watchioiptv.BuildConfig
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.database.WatchioMigrations
@@ -32,6 +33,8 @@ import com.iamskorpz.watchioiptv.data.downloads.PlaylistMovieDownloadAuthorizati
 import com.iamskorpz.watchioiptv.data.downloads.UitestMovieDownloadAuthorizationResolver
 import com.iamskorpz.watchioiptv.data.library.MyListRepository
 import com.iamskorpz.watchioiptv.data.library.SearchRepository
+import com.iamskorpz.watchioiptv.data.library.SearchBackendMode
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import com.iamskorpz.watchioiptv.data.live.LiveTvRepository
 import com.iamskorpz.watchioiptv.data.m3u.M3uRepository
 import com.iamskorpz.watchioiptv.data.movies.MoviesRepository
@@ -106,9 +109,18 @@ class AppContainer(context: Context) {
         .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1, 2)
         .build()
 
+    private val searchGeneration = SearchCatalogGeneration()
+    private val searchMode = if (com.iamskorpz.watchioiptv.BuildConfig.APPLICATION_ID.endsWith(".uitest")) {
+        when (appContext.getSharedPreferences("watchio_search_experiment", Context.MODE_PRIVATE).getString("mode", null)) {
+            "shadow" -> SearchBackendMode.Shadow
+            "indexed" -> SearchBackendMode.Indexed
+            else -> SearchBackendMode.Legacy
+        }
+    } else SearchBackendMode.Legacy
+
     val settingsRepository = WatchioSettingsRepository(appContext.watchioDataStore)
     val secretStore = AndroidSecretStore(appContext)
-    val backupRepository = WatchioBackupRepository(appContext, database, appContext.watchioDataStore, secretStore)
+    val backupRepository = WatchioBackupRepository(appContext, database, appContext.watchioDataStore, secretStore, searchGeneration = searchGeneration)
     val managedBackupStore = ManagedBackupStore(appContext)
     val providerCredentialStore = ProviderCredentialStore(secretStore)
     val networkModule = NetworkModule()
@@ -139,6 +151,7 @@ class AppContainer(context: Context) {
     }
     val providerRepository: ProviderRepository = RoomProviderRepository(
         providerDao = database.providerDao(),
+        searchGeneration = searchGeneration,
         credentialStore = providerCredentialStore,
     )
     val catalogRepository: CatalogRepository = RoomCatalogRepository(
@@ -146,6 +159,7 @@ class AppContainer(context: Context) {
         liveStreamDao = database.liveStreamDao(),
         vodDao = database.vodDao(),
         seriesDao = database.seriesDao(),
+        searchGeneration = searchGeneration,
         clock = SystemWatchioClock,
     )
     val favoritesRepository: FavoritesRepository = RoomFavoritesRepository(database.favoriteDao())
@@ -155,6 +169,7 @@ class AppContainer(context: Context) {
         credentialStore = providerCredentialStore,
         settingsRepository = settingsRepository,
         retrofitFactory = networkModule::retrofit,
+        runInTransaction = { block -> searchGeneration.mutate { database.withTransaction { block() } } },
         clock = SystemWatchioClock,
         endpointManager = endpointManager,
     )
@@ -163,6 +178,7 @@ class AppContainer(context: Context) {
         okHttpClient = networkModule.okHttpClient,
         settingsRepository = settingsRepository,
         clock = SystemWatchioClock,
+        runInTransaction = { block -> searchGeneration.mutate { database.withTransaction { block() } } },
         openLocalInputStream = { uri -> appContext.contentResolver.openInputStream(uri.toUri()) },
     )
     val catalogRefreshCoordinator = CatalogRefreshCoordinator(
@@ -306,6 +322,7 @@ class AppContainer(context: Context) {
         clock = SystemWatchioClock,
     )
     val seriesRepository = SeriesRepository(
+        searchGeneration = searchGeneration,
         database = database,
         settingsRepository = settingsRepository,
         favoritesRepository = favoritesRepository,
@@ -334,6 +351,9 @@ class AppContainer(context: Context) {
             PlaylistMovieDownloadAuthorizationResolver
         }
     val searchRepository = SearchRepository(
+        generation = searchGeneration,
+        mode = searchMode,
+        indexContext = appContext.takeIf { searchMode != SearchBackendMode.Legacy },
         database = database,
         settingsRepository = settingsRepository,
         historyStore = com.iamskorpz.watchioiptv.data.library.SharedPreferencesSearchHistoryStore(

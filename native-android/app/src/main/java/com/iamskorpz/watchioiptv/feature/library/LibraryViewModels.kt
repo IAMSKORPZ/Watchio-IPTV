@@ -2,6 +2,7 @@ package com.iamskorpz.watchioiptv.feature.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.iamskorpz.watchioiptv.data.library.CatalogueChanged
 import com.iamskorpz.watchioiptv.data.library.MyListData
 import com.iamskorpz.watchioiptv.data.library.MyListRepository
 import com.iamskorpz.watchioiptv.data.library.SearchRepository
@@ -9,6 +10,7 @@ import com.iamskorpz.watchioiptv.data.library.SearchResults
 import com.iamskorpz.watchioiptv.data.library.SearchScope
 import com.iamskorpz.watchioiptv.data.library.LibraryFavoriteItem
 import com.iamskorpz.watchioiptv.core.model.ProviderId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 enum class SearchStatus { Idle, Searching, Results, NoResults, Error }
@@ -36,23 +39,40 @@ class GlobalSearchViewModel(
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(SearchUiState())
     private var searchJob: Job? = null
+    private var requestSerial = 0L
     val state: StateFlow<SearchUiState> = mutableState.asStateFlow()
 
     init {
         viewModelScope.launch {
             repository.activeProviderId.distinctUntilChanged().collectLatest { providerId ->
+                requestSerial++
                 searchJob?.cancel()
-                val recents = providerId?.let { repository.recentQueries(it) }.orEmpty()
+
                 mutableState.value = mutableState.value.copy(
                     activeProviderId = providerId,
-                    recentQueries = recents,
+                    recentQueries = emptyList(),
                     results = SearchResults(),
                     status = SearchStatus.Idle,
                     loading = false,
                     errorMessage = null,
                 )
-                if (providerId != null) repository.warm(providerId)
+
                 if (mutableState.value.query.isNotBlank()) runSearch()
+                val recents = providerId?.let { repository.recentQueries(it) }.orEmpty()
+                if (mutableState.value.activeProviderId == providerId) {
+                    mutableState.value = mutableState.value.copy(recentQueries = recents)
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.catalogueChanges.drop(1).collectLatest { catalogue ->
+                if (catalogue.writers == 0) {
+                    if (mutableState.value.query.isNotBlank()) runSearch()
+                } else {
+                    requestSerial++
+                    searchJob?.cancel()
+                    mutableState.value = mutableState.value.copy(results = SearchResults())
+                }
             }
         }
     }
@@ -69,6 +89,7 @@ class GlobalSearchViewModel(
 
     private fun runSearch() {
         searchJob?.cancel()
+        val request = ++requestSerial
         val snapshot = mutableState.value
         if (snapshot.query.isBlank()) {
             mutableState.value = snapshot.copy(loading = false, results = SearchResults(), status = SearchStatus.Idle, errorMessage = null)
@@ -82,33 +103,41 @@ class GlobalSearchViewModel(
         searchJob = viewModelScope.launch {
             mutableState.value = snapshot.copy(loading = true, status = SearchStatus.Searching, errorMessage = null)
             delay(50L)
-            runCatching {
-                repository.searchProgressively(providerId, snapshot.query, snapshot.scope) { strong ->
-                    val current = mutableState.value
-                    if (current.query == snapshot.query && current.scope == snapshot.scope && current.activeProviderId == providerId) {
-                        mutableState.value = current.copy(
+            val startedRevision = repository.awaitCatalogueRevision()
+            fun canPublish(revision: Long?): Boolean =
+                request == requestSerial && repository.isCatalogueCurrent(revision ?: startedRevision)
+
+            try {
+                val completion = repository.searchProgressively(providerId, snapshot.query, snapshot.scope) { strong ->
+                    if (canPublish(strong.catalogueRevision)) {
+                        mutableState.value = mutableState.value.copy(
                             loading = true,
                             results = strong.results,
                             status = if (strong.results.isEmpty) SearchStatus.Searching else SearchStatus.Results,
                         )
                     }
-                }.results
-            }.onSuccess { results ->
-                    val current = mutableState.value
-                    if (current.query == snapshot.query && current.scope == snapshot.scope && current.activeProviderId == providerId) {
-                        mutableState.value = current.copy(
-                            loading = false,
-                            results = results,
-                            status = if (results.isEmpty) SearchStatus.NoResults else SearchStatus.Results,
-                        )
-                    }
                 }
-                .onFailure {
-                    val current = mutableState.value
-                    if (current.query == snapshot.query && current.activeProviderId == providerId) {
-                        mutableState.value = current.copy(loading = false, status = SearchStatus.Error, errorMessage = "Search is temporarily unavailable.")
-                    }
+                if (canPublish(completion.catalogueRevision)) {
+                    val results = completion.results
+                    mutableState.value = mutableState.value.copy(
+                        loading = false,
+                        results = results,
+                        status = if (results.isEmpty) SearchStatus.NoResults else SearchStatus.Results,
+                    )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: CatalogueChanged) {
+                // A catalogue event schedules a replacement request.
+            } catch (_: Exception) {
+                if (canPublish(null)) {
+                    mutableState.value = mutableState.value.copy(
+                        loading = false,
+                        status = SearchStatus.Error,
+                        errorMessage = "Search is temporarily unavailable.",
+                    )
+                }
+            }
         }
     }
 
@@ -120,7 +149,8 @@ class GlobalSearchViewModel(
         if (snapshot.query.isBlank()) return
         viewModelScope.launch {
             repository.recordQuery(providerId, snapshot.query)
-            mutableState.value = mutableState.value.copy(recentQueries = repository.recentQueries(providerId))
+            val recents = repository.recentQueries(providerId)
+            if (mutableState.value.activeProviderId == providerId) mutableState.value = mutableState.value.copy(recentQueries = recents)
         }
     }
 
@@ -128,7 +158,8 @@ class GlobalSearchViewModel(
         val providerId = mutableState.value.activeProviderId ?: return
         viewModelScope.launch {
             repository.removeRecent(providerId, query)
-            mutableState.value = mutableState.value.copy(recentQueries = repository.recentQueries(providerId))
+            val recents = repository.recentQueries(providerId)
+            if (mutableState.value.activeProviderId == providerId) mutableState.value = mutableState.value.copy(recentQueries = recents)
         }
     }
 

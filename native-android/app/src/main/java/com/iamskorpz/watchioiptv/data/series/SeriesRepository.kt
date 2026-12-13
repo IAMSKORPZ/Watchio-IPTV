@@ -1,5 +1,6 @@
 package com.iamskorpz.watchioiptv.data.series
 
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import com.iamskorpz.watchioiptv.BuildConfig
 import com.iamskorpz.watchioiptv.core.database.CategoryEntity
 import com.iamskorpz.watchioiptv.core.database.EpisodeEntity
@@ -52,6 +53,7 @@ class SeriesRepository(
     private val tmdbRetrofitFactory: (String) -> Retrofit,
     private val clock: WatchioClock,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val searchGeneration: SearchCatalogGeneration = SearchCatalogGeneration(),
 ) {
     private var activeEpisode: WatchioEpisodeItem? = null
     @Volatile
@@ -449,7 +451,7 @@ class SeriesRepository(
             throw IllegalStateException("Empty series details response ignored to preserve cached episodes.")
         }
         val seasons = synthesizeSeasonEntities(series.providerId, series.id, response.seasons, episodes, now)
-        database.seriesDao().replaceDetails(series.providerId.value, updated, seasons, episodes)
+        searchGeneration.mutate { database.seriesDao().replaceDetails(series.providerId.value, updated, seasons, episodes) }
     }
 
     private suspend fun cacheM3uDetails(series: WatchioSeriesItem) {
@@ -497,13 +499,15 @@ class SeriesRepository(
             tmdbId = series.tmdbId,
             serverOrder = series.serverOrder,
             updatedAtEpochMs = now,
-        ).also { database.seriesDao().upsertAll(listOf(it)) }
-        database.seriesDao().replaceDetails(
-            series.providerId.value,
-            current.copy(updatedAtEpochMs = now),
-            synthesizeSeasonEntities(series.providerId, series.id, emptyList(), episodes, now),
-            episodes,
-        )
+        ).also { searchGeneration.mutate { database.seriesDao().upsertAll(listOf(it)) } }
+        searchGeneration.mutate {
+            database.seriesDao().replaceDetails(
+                series.providerId.value,
+                current.copy(updatedAtEpochMs = now),
+                synthesizeSeasonEntities(series.providerId, series.id, emptyList(), episodes, now),
+                episodes,
+            )
+        }
     }
 
     private suspend fun tmdbTrailer(tmdbId: Int): String? {

@@ -1,6 +1,7 @@
 package com.iamskorpz.watchioiptv
 
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -16,6 +17,8 @@ import com.iamskorpz.watchioiptv.data.RoomHistoryRepository
 import com.iamskorpz.watchioiptv.data.library.MyListRepository
 import com.iamskorpz.watchioiptv.data.library.SearchRepository
 import com.iamskorpz.watchioiptv.data.library.SearchScope
+import com.iamskorpz.watchioiptv.data.library.SearchBackendMode
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import com.iamskorpz.watchioiptv.data.library.SearchHistoryStore
 import com.iamskorpz.watchioiptv.domain.model.ContentType
 import com.iamskorpz.watchioiptv.domain.model.InputMode
@@ -26,6 +29,8 @@ import com.iamskorpz.watchioiptv.domain.repository.SettingsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -72,6 +77,67 @@ class SearchAndMyListRepositoryTest {
         assertEquals(1, liveOnly.live.size)
         assertTrue(liveOnly.movies.isEmpty())
         assertTrue(liveOnly.series.isEmpty())
+    }
+
+    @Test fun sidecarPagesFilterBeforeLimitsAndRejectStaleContinuation() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        seedProvider("provider-b")
+        database.vodDao().upsertAll((0..16).map { movie(provider.value, "m$it", "Alpha Item ${it.toString().padStart(2, '0')}") })
+        database.vodDao().upsertAll(listOf(movie("provider-b", "m2", "Alpha Other Provider")))
+        val context = isolatedSearchContext()
+        val generation = SearchCatalogGeneration()
+        val repository = SearchRepository(
+            database, settings, indexContext = context, mode = SearchBackendMode.Indexed, generation = generation,
+            eligible = { _, _, id -> id != "m0" && id != "m1" },
+        )
+        val first = repository.indexedPage(provider, "alpha", SearchScope.Movies, 5)
+        assertEquals((2..6).map { "m$it" }, first.phase.results.movies.map { it.contentId })
+        val second = repository.indexedPage(provider, "alpha", SearchScope.Movies, 5, first.next!!)
+        assertEquals((7..11).map { "m$it" }, second.phase.results.movies.map { it.contentId })
+
+        generation.mutate {
+            database.vodDao().upsertAll(listOf(movie(provider.value, "m2", "Renamed Feature")))
+        }
+        assertTrue(runCatching { repository.indexedPage(provider, "alpha", SearchScope.Movies, 5, first.next) }.isFailure)
+        assertEquals(listOf("m2"), repository.search(provider, "renamed", SearchScope.Movies).movies.map { it.contentId })
+        assertEquals(listOf("m2"), repository.search(ProviderId("provider-b"), "alpha", SearchScope.Movies).movies.map { it.contentId })
+    }
+
+    @Test fun indexedAndShadowPreserveLegacyResultsAcrossSearchTiers() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        database.liveStreamDao().upsertAll(listOf(live(provider.value, "l1", "Café Horizon")))
+        database.vodDao().upsertAll(listOf(movie(provider.value, "m1", "Moonlight Archive"), movie(provider.value, "m2", "Solar News")))
+        database.seriesDao().upsertAll(listOf(series(provider.value, "s1", "Café Horizon")))
+        val legacy = SearchRepository(database, settings)
+        for (mode in listOf(SearchBackendMode.Indexed, SearchBackendMode.Shadow)) {
+            val repository = SearchRepository(database, settings, indexContext = isolatedSearchContext(), mode = mode)
+            for (query in listOf("cafe horizon", "light archive", "solra news", "missing programme", "")) {
+                assertEquals(query, legacy.search(provider, query, SearchScope.Global), repository.search(provider, query, SearchScope.Global))
+            }
+        }
+    }
+
+    @Test fun corruptSidecarFallsBackThenRebuildsWithoutLosingCanonicalRows() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        database.liveStreamDao().upsertAll(listOf(live(provider.value, "local", "Local TV")))
+        val context = isolatedSearchContext()
+        File(context.noBackupFilesDir, "watchio-search-sidecar-v1.db").writeText("broken index")
+        val repository = SearchRepository(database, settings, indexContext = context, mode = SearchBackendMode.Indexed)
+        repeat(2) {
+            assertEquals(listOf("local"), repository.search(provider, "local", SearchScope.Live).live.map { it.contentId })
+        }
+        assertEquals(listOf("local"), repository.indexedPage(provider, "local", SearchScope.Live, 5).phase.results.live.map { it.contentId })
+    }
+
+    private fun isolatedSearchContext(): Context {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val directory = File(context.cacheDir, "search-test-${UUID.randomUUID()}").apply { mkdirs() }
+        return object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir(): File = directory
+        }
     }
 
     @Test fun providerSwitchInvalidatesSearchScopeAndNeverLeaksOtherProvider() = runBlocking {

@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.withTransaction
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import com.iamskorpz.watchioiptv.BuildConfig
 import com.iamskorpz.watchioiptv.core.database.EpgSourceEntity
 import com.iamskorpz.watchioiptv.core.database.FavoriteEntity
@@ -39,6 +40,7 @@ class WatchioBackupRepository(
     private val journalStore: RestoreJournalStore = RestoreJournalStore(context),
     private val failureInjector: RestoreFailureInjector = RestoreFailureInjector.NONE,
     private val now: () -> Long = System::currentTimeMillis,
+    private val searchGeneration: SearchCatalogGeneration = SearchCatalogGeneration(),
 ) {
     private val operationMutex = Mutex()
     private val mutableRecoveryStatus = MutableStateFlow(BackupRecoveryStatus.READY)
@@ -64,7 +66,7 @@ class WatchioBackupRepository(
     }
 
     suspend fun restore(payload: WatchioBackupPayload) = operationMutex.withLock {
-        withContext(Dispatchers.IO) { restoreLocked(payload) }
+        searchGeneration.mutate { withContext(Dispatchers.IO) { restoreLocked(payload) } }
     }
 
     suspend fun recoverInterruptedRestore() = operationMutex.withLock {
@@ -79,7 +81,7 @@ class WatchioBackupRepository(
                 when (journal!!.state) {
                     RestoreState.PREPARING -> cleanup(journal!!)
                     RestoreState.COMMITTED, RestoreState.ROLLED_BACK -> cleanup(journal!!)
-                    else -> rollback(journal!!)
+                    else -> searchGeneration.mutate { rollback(journal!!) }
                 }
                 mutableRecoveryStatus.value = BackupRecoveryStatus.READY
             } catch (_: Throwable) {

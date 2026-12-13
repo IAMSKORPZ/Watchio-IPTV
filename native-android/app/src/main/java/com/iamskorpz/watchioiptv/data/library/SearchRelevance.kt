@@ -95,8 +95,8 @@ private fun fuzzyRank(query: PreparedSearchText, titleNormalized: String, titleW
 private fun levenshtein(left: String, right: String, cutoff: Int): Int {
     if (kotlin.math.abs(left.length - right.length) > cutoff) return cutoff + 1
     var previous = IntArray(right.length + 1) { it }
+    var current = IntArray(right.length + 1)
     for (i in left.indices) {
-        val current = IntArray(right.length + 1)
         current[0] = i + 1
         var rowMinimum = current[0]
         for (j in right.indices) {
@@ -104,7 +104,9 @@ private fun levenshtein(left: String, right: String, cutoff: Int): Int {
             rowMinimum = minOf(rowMinimum, current[j + 1])
         }
         if (rowMinimum > cutoff) return cutoff + 1
+        val next = previous
         previous = current
+        current = next
     }
     return previous[right.length]
 }

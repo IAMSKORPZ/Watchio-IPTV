@@ -26,12 +26,14 @@ import com.iamskorpz.watchioiptv.domain.repository.FavoritesRepository
 import com.iamskorpz.watchioiptv.domain.repository.HistoryItem
 import com.iamskorpz.watchioiptv.domain.repository.HistoryRepository
 import com.iamskorpz.watchioiptv.domain.repository.ProviderRepository
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 class RoomProviderRepository(
     private val providerDao: ProviderDao,
     private val credentialStore: ProviderCredentialStore,
+    private val searchGeneration: SearchCatalogGeneration = SearchCatalogGeneration(),
 ) : ProviderRepository {
     override fun observeProviders(): Flow<List<WatchioProvider>> =
         providerDao.observeAll().map { providers -> providers.map { it.toDomain() } }
@@ -43,11 +45,11 @@ class RoomProviderRepository(
         providerDao.findById(providerId.value)?.toDomain()
 
     override suspend fun saveProvider(provider: WatchioProvider) {
-        providerDao.upsert(provider.toEntity())
+        searchGeneration.mutate { providerDao.upsert(provider.toEntity()) }
     }
 
     override suspend fun deleteProvider(providerId: ProviderId) {
-        providerDao.deleteProviderAndCatalog(providerId.value)
+        searchGeneration.mutate { providerDao.deleteProviderAndCatalog(providerId.value) }
         credentialStore.deleteProviderSecrets(providerId.value)
     }
 }
@@ -58,24 +60,25 @@ class RoomCatalogRepository(
     private val vodDao: VodDao,
     private val seriesDao: SeriesDao,
     private val clock: WatchioClock,
+    private val searchGeneration: SearchCatalogGeneration = SearchCatalogGeneration(),
 ) : CatalogRepository {
     override suspend fun replaceCategories(providerId: ProviderId, contentType: ContentType, categories: List<WatchioCategory>) {
-        categoryDao.replaceCategories(providerId.value, contentType.persisted, categories.map { it.toEntity() })
+        searchGeneration.mutate { categoryDao.replaceCategories(providerId.value, contentType.persisted, categories.map { it.toEntity() }) }
     }
 
     override suspend fun replaceLiveStreams(providerId: ProviderId, streams: List<WatchioChannel>) {
         val now = clock.nowEpochMs()
-        liveStreamDao.replaceLiveStreams(providerId.value, streams.map { it.toEntity(now) })
+        searchGeneration.mutate { liveStreamDao.replaceLiveStreams(providerId.value, streams.map { it.toEntity(now) }) }
     }
 
     override suspend fun replaceMovies(providerId: ProviderId, movies: List<WatchioMovie>) {
         val now = clock.nowEpochMs()
-        vodDao.replaceMovies(providerId.value, movies.map { it.toEntity(now) })
+        searchGeneration.mutate { vodDao.replaceMovies(providerId.value, movies.map { it.toEntity(now) }) }
     }
 
     override suspend fun replaceSeries(providerId: ProviderId, series: List<WatchioSeries>) {
         val now = clock.nowEpochMs()
-        seriesDao.replaceSeries(providerId.value, series.map { it.toEntity(now) })
+        searchGeneration.mutate { seriesDao.replaceSeries(providerId.value, series.map { it.toEntity(now) }) }
     }
 }
 

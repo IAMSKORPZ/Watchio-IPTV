@@ -1198,6 +1198,13 @@ class CatalogRefreshPhase1Test {
         override suspend fun getByProvider(providerId: String): List<LiveStreamEntity> =
             rows.values.filter { it.providerId == providerId }.sortedWith(compareBy({ it.serverOrder }, { it.name }))
 
+        override suspend fun getSearchRowsPage(
+            providerId: String, limit: Int, afterOrder: Int, afterName: String, afterId: String,
+        ): List<CatalogSearchRow> = getSearchRows(providerId).searchPage(limit, afterOrder, afterName, afterId)
+
+        override suspend fun getSearchRowsByIds(providerId: String, ids: List<String>): List<CatalogSearchRow> =
+            getSearchRows(providerId).filter { it.contentId in ids }
+
         override suspend fun getSearchRows(providerId: String): List<CatalogSearchRow> =
             getByProvider(providerId).map {
                 CatalogSearchRow(it.streamId, it.name, it.normalizedName, it.iconUrl, it.categoryId, null, it.serverOrder, null)
@@ -1224,6 +1231,13 @@ class CatalogRefreshPhase1Test {
 
         override suspend fun getByProvider(providerId: String): List<VodStreamEntity> =
             rows.values.filter { it.providerId == providerId }.sortedWith(compareBy({ it.serverOrder }, { it.name }))
+
+        override suspend fun getSearchRowsPage(
+            providerId: String, limit: Int, afterOrder: Int, afterName: String, afterId: String,
+        ): List<CatalogSearchRow> = getSearchRows(providerId).searchPage(limit, afterOrder, afterName, afterId)
+
+        override suspend fun getSearchRowsByIds(providerId: String, ids: List<String>): List<CatalogSearchRow> =
+            getSearchRows(providerId).filter { it.contentId in ids }
 
         override suspend fun getSearchRows(providerId: String): List<CatalogSearchRow> =
             getByProvider(providerId).map {
@@ -1323,6 +1337,13 @@ class CatalogRefreshPhase1Test {
 
         override suspend fun getByProvider(providerId: String): List<SeriesEntity> =
             rows.values.filter { it.providerId == providerId }.sortedWith(compareBy({ it.serverOrder }, { it.name }))
+
+        override suspend fun getSearchRowsPage(
+            providerId: String, limit: Int, afterOrder: Int, afterName: String, afterId: String,
+        ): List<CatalogSearchRow> = getSearchRows(providerId).searchPage(limit, afterOrder, afterName, afterId)
+
+        override suspend fun getSearchRowsByIds(providerId: String, ids: List<String>): List<CatalogSearchRow> =
+            getSearchRows(providerId).filter { it.contentId in ids }
 
         override suspend fun getSearchRows(providerId: String): List<CatalogSearchRow> =
             getByProvider(providerId).map {
@@ -1486,6 +1507,14 @@ class CatalogRefreshPhase1Test {
         override suspend fun getByProviderAndType(providerId: String, contentType: String): List<M3uItemEntity> =
             rows.values.filter { it.providerId == providerId && it.contentType == contentType }.sortedWith(compareBy({ it.playlistOrder }, { it.name }))
 
+        override suspend fun getSearchRowsByTypePage(
+            providerId: String, contentType: String, limit: Int, afterOrder: Int, afterName: String, afterId: String,
+        ): List<CatalogSearchRow> = getSearchRowsByType(providerId, contentType).searchPage(limit, afterOrder, afterName, afterId)
+
+        override suspend fun getSearchRowsByTypeAndIds(
+            providerId: String, contentType: String, ids: List<String>,
+        ): List<CatalogSearchRow> = getSearchRowsByType(providerId, contentType).filter { it.contentId in ids }
+
         override suspend fun getSearchRowsByType(providerId: String, contentType: String): List<CatalogSearchRow> =
             getByProviderAndType(providerId, contentType).map {
                 CatalogSearchRow(it.itemId, it.name, it.normalizedName, it.tvgLogo, it.groupTitle, null, it.playlistOrder, it.seriesName)
@@ -1567,3 +1596,10 @@ class CatalogRefreshPhase1Test {
         override suspend fun deleteExpired(beforeEpochMs: Long): Int = 0
     }
 }
+private fun List<CatalogSearchRow>.searchPage(
+    limit: Int, afterOrder: Int, afterName: String, afterId: String,
+): List<CatalogSearchRow> = sortedWith(compareBy({ it.sourceOrder }, { it.title }, { it.contentId }))
+    .filter {
+        it.sourceOrder > afterOrder || it.sourceOrder == afterOrder &&
+            (it.title > afterName || it.title == afterName && it.contentId > afterId)
+    }.take(limit)

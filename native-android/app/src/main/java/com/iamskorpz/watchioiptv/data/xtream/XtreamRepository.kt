@@ -723,7 +723,7 @@ class XtreamRepository(
                 changedSections = if (liveChanged) setOf(ContentType.Live) else emptySet(),
             ).also { _state.value = it }
         } catch (throwable: Throwable) {
-            if (providerCreated) database.providerDao().deleteProviderAndCatalog(providerId.value)
+            if (providerCreated) runInTransaction { database.providerDao().deleteProviderAndCatalog(providerId.value) }
             if (credentialsSaved) {
                 if (previousCredentials == null) credentialStore.deleteProviderSecrets(providerId.value)
                 else credentialStore.saveXtreamCredentials(providerId.value, previousCredentials)
