@@ -27,7 +27,7 @@ internal data class SearchIndexEntry(
 internal data class SearchIndexHit(val contentId: String, val sourceId: String, val order: SearchOrder)
 
 internal class SearchIndex(private val context: Context) {
-    private val path = java.io.File(context.noBackupFilesDir, "watchio-search-sidecar-v1.db")
+    private val path = java.io.File(context.noBackupFilesDir, "watchio-search-sidecar-v2.db")
     private val helper = object : SQLiteOpenHelper(context, path.absolutePath, null, 1) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("""
@@ -40,9 +40,20 @@ internal class SearchIndex(private val context: Context) {
                 )
             """.trimIndent())
             db.execSQL("CREATE INDEX entries_by_kind ON entry(kind, ordinal)")
-            db.execSQL("CREATE INDEX entries_by_title ON entry(kind, title)")
+            db.execSQL("CREATE INDEX entries_by_title ON entry(kind, title, source_order, tie_order, source_id, content_id)")
             db.execSQL("CREATE INDEX entries_by_length ON entry(kind, title_length)")
             db.execSQL("CREATE TABLE owner (provider TEXT PRIMARY KEY)")
+            db.execSQL("CREATE VIRTUAL TABLE postings USING fts4(terms, tokenize=simple)")
+            db.execSQL("""
+                CREATE TRIGGER entry_remove_postings BEFORE DELETE ON entry BEGIN
+                    DELETE FROM postings WHERE docid=old.ordinal;
+                END
+            """.trimIndent())
+            db.execSQL("""
+                CREATE TRIGGER entry_add_postings AFTER INSERT ON entry BEGIN
+                    INSERT INTO postings(docid,terms) VALUES(new.ordinal,(SELECT terms FROM staged WHERE kind=new.kind AND item_key=new.item_key));
+                END
+            """.trimIndent())
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -100,7 +111,7 @@ internal class SearchIndex(private val context: Context) {
                     kind TEXT NOT NULL, item_key TEXT NOT NULL, source_id TEXT NOT NULL,
                     content_id TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL,
                     source_order INTEGER NOT NULL, tie_order INTEGER NOT NULL,
-                    title_length INTEGER NOT NULL, word_lengths INTEGER NOT NULL,
+                    title_length INTEGER NOT NULL, word_lengths INTEGER NOT NULL, terms TEXT NOT NULL,
                     PRIMARY KEY(kind, item_key)
                 )
             """.trimIndent())
@@ -115,8 +126,8 @@ internal class SearchIndex(private val context: Context) {
                 val page = load(type, after, offset, BATCH)
                 db.transaction {
                     db.compileStatement("""
-                        INSERT OR IGNORE INTO staged(kind,item_key,source_id,content_id,title,subtitle,source_order,tie_order,title_length,word_lengths)
-                        VALUES (?,?,?,?,?,?,?,?,?,?)
+                        INSERT OR IGNORE INTO staged(kind,item_key,source_id,content_id,title,subtitle,source_order,tie_order,title_length,word_lengths,terms)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?)
                     """.trimIndent()).use { statement ->
                         statement.bindString(1, type.persisted)
                         for (row in page) {
@@ -130,6 +141,7 @@ internal class SearchIndex(private val context: Context) {
                             statement.bindLong(8, row.tieOrder.toLong())
                             statement.bindLong(9, row.title.length.toLong())
                             statement.bindLong(10, wordLengthMask(row.title))
+                            statement.bindString(11, SearchPostings.document(row.title, row.subtitle))
                             statement.executeInsert()
                         }
                     }
@@ -143,15 +155,16 @@ internal class SearchIndex(private val context: Context) {
         db.transaction {
             db.execSQL("""
                 DELETE FROM entry WHERE NOT EXISTS (
-                    SELECT 1 FROM staged WHERE staged.kind=entry.kind AND staged.item_key=entry.item_key
+                    SELECT 1 FROM staged s WHERE s.kind=entry.kind AND s.item_key=entry.item_key
+                      AND s.source_id=entry.source_id AND s.content_id=entry.content_id AND s.title=entry.title
+                      AND s.subtitle=entry.subtitle AND s.source_order=entry.source_order AND s.tie_order=entry.tie_order
                 )
             """.trimIndent())
             db.execSQL("""
-                INSERT OR REPLACE INTO entry(kind,item_key,source_id,content_id,title,subtitle,source_order,tie_order,title_length,word_lengths)
+                INSERT INTO entry(kind,item_key,source_id,content_id,title,subtitle,source_order,tie_order,title_length,word_lengths)
                 SELECT s.kind,s.item_key,s.source_id,s.content_id,s.title,s.subtitle,s.source_order,s.tie_order,s.title_length,s.word_lengths
                 FROM staged s LEFT JOIN entry e ON e.kind=s.kind AND e.item_key=s.item_key
-                WHERE e.ordinal IS NULL OR e.source_id!=s.source_id OR e.content_id!=s.content_id OR
-                    e.title!=s.title OR e.subtitle!=s.subtitle OR e.source_order!=s.source_order OR e.tie_order!=s.tie_order
+                WHERE e.ordinal IS NULL
             """.trimIndent())
             db.delete("staged", null, null)
         }
@@ -204,13 +217,16 @@ internal class SearchIndex(private val context: Context) {
                 "WHEN instr(title, ?) > 0 THEN 3 WHEN instr(subtitle, ?) > 0 THEN 4"
             } else ""
             args += type.persisted
+            val matches = SearchPostings.strong(query)
+            args += matches
+            val candidates = matchUnion(matches.size)
             val limitSql = if (eligible == null && after == null && type != ContentType.Series) "LIMIT ${limit + 1}" else ""
             val sql = """
                 SELECT tie_order, source_id, content_id, source_order, score FROM (
                     SELECT tie_order, source_id, content_id, source_order,
                         CASE WHEN title = ? THEN 0 WHEN instr(title, ?) = 1 THEN 1
                             WHEN ($words) THEN 2 $substring ELSE 5 END AS score
-                    FROM entry WHERE kind=?
+                    FROM entry NOT INDEXED WHERE kind=? AND ordinal IN ($candidates)
                 ) WHERE score < 5 ORDER BY score, source_order, tie_order $limitSql
             """.trimIndent()
             db.rawQuery(sql, args.toTypedArray()).use { cursor ->
@@ -235,6 +251,10 @@ internal class SearchIndex(private val context: Context) {
                 args += (length - threshold..length + threshold).fold(0L) { mask, n -> mask or (1L shl n.coerceAtMost(62)) }.toString()
                 "OR (word_lengths & CAST(? AS INTEGER)) != 0"
             } else ""
+            val matches = SearchPostings.fuzzy(query)
+            args += matches
+            val candidates = if (matches.isEmpty()) "" else "AND ordinal IN (${matchUnion(matches.size)})"
+            val indexHint = if (matches.isEmpty()) "" else "NOT INDEXED"
             val pieces = fuzzySearchPieces(query.normalized)
             val pieceFilter = if (pieces.isEmpty()) "" else pieces.joinToString(" OR ", "AND (", ")") {
                 args += it
@@ -242,8 +262,8 @@ internal class SearchIndex(private val context: Context) {
             }
             db.rawQuery(
                 """
-                SELECT tie_order, source_id, content_id, title, subtitle, source_order FROM entry
-                WHERE kind=? AND (title_length BETWEEN ? AND ? $tokenLengths) $pieceFilter
+                SELECT tie_order, source_id, content_id, title, subtitle, source_order FROM entry $indexHint
+                WHERE kind=? AND (title_length BETWEEN ? AND ? $tokenLengths) $candidates $pieceFilter
                 """.trimIndent(), args.toTypedArray(),
             ).use { cursor ->
                 while (cursor.moveToNext()) {
@@ -262,6 +282,9 @@ internal class SearchIndex(private val context: Context) {
         }
         return window.sorted().map { it.second } to examined
     }
+
+    private fun matchUnion(clauses: Int): String =
+        List(clauses) { "SELECT docid FROM postings WHERE postings MATCH ?" }.joinToString(" UNION ")
 
     private fun wordLengthMask(title: String): Long {
         var length = 0

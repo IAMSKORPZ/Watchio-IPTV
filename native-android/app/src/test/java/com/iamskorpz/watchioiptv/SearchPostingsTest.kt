@@ -1,0 +1,62 @@
+package com.iamskorpz.watchioiptv
+
+import com.iamskorpz.watchioiptv.data.library.SearchMatchType
+import com.iamskorpz.watchioiptv.data.library.SearchPostings
+import com.iamskorpz.watchioiptv.data.library.prepareSearchText
+import com.iamskorpz.watchioiptv.data.library.rankPreparedSearchText
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SearchPostingsTest {
+    private data class Row(val id: String, val title: String, val subtitle: String = "")
+
+    private val catalogue = listOf(
+        Row("uk", "UK | Sky Sports Main Event FHD"),
+        Row("us", "US Sky Sports Main Event 4K"),
+        Row("news", "Sky Sports News HD"),
+        Row("racing", "Sky Sports Racing"),
+        Row("one", "Dune 1984"),
+        Row("two", "Dune 2021"),
+        Row("duplicate", "Dune 2021"),
+        Row("series", "The Expanse"),
+        Row("mid", "Moonlight Archive"),
+        Row("accent", "Caf\u00e9 Horizon"),
+        Row("punctuation", "Spider-Man"),
+        Row("subtitle", "Orbital Stories", "Coastal Special"),
+        Row("chinese", "\u7409\u7483\u7535\u89c6"),
+    )
+
+    @Test fun postingsPreserveRankerRecallAndIndependentExpectedOrder() {
+        val cases = linkedMapOf(
+            "sky sports main event" to listOf("uk", "us"),
+            "dune 2021" to listOf("two", "duplicate"),
+            "expan" to listOf("series"),
+            "light archive" to listOf("mid"),
+            "cafe horizon" to listOf("accent"),
+            "spider man" to listOf("punctuation"),
+            "astal special" to listOf("subtitle"),
+            "\u7409\u7483" to listOf("chinese"),
+            "d" to listOf("one", "two", "duplicate"),
+            "moonligt archive" to listOf("mid"),
+            "nothing here" to emptyList(),
+        )
+        for ((raw, expected) in cases) {
+            val query = prepareSearchText(raw)
+            val legacy = catalogue.mapIndexedNotNull { order, row ->
+                val title = prepareSearchText(row.title)
+                val subtitle = prepareSearchText(row.subtitle)
+                val rank = rankPreparedSearchText(title, subtitle, query) ?: return@mapIndexedNotNull null
+                val terms = SearchPostings.document(title.normalized, subtitle.normalized).split(' ').toSet()
+                val clauses = if (rank.type == SearchMatchType.Fuzzy) SearchPostings.fuzzy(query) else SearchPostings.strong(query)
+                assertTrue("$raw lost ${row.id}", clauses.any { clause ->
+                    clause.split(' ').all { term ->
+                        if (term.endsWith('*')) terms.any { it.startsWith(term.dropLast(1)) } else term in terms
+                    }
+                })
+                Triple(row.id, rank, order)
+            }.sortedWith(compareBy({ it.second.type.rank }, { it.second.distance }, { it.third })).map { it.first }
+            assertEquals(raw, expected, legacy)
+        }
+    }
+}

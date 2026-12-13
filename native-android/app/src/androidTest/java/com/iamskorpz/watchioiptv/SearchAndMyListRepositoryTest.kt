@@ -124,7 +124,7 @@ class SearchAndMyListRepositoryTest {
         seedProvider(provider.value)
         database.liveStreamDao().upsertAll(listOf(live(provider.value, "local", "Local TV")))
         val context = isolatedSearchContext()
-        File(context.noBackupFilesDir, "watchio-search-sidecar-v1.db").writeText("broken index")
+        File(context.noBackupFilesDir, "watchio-search-sidecar-v2.db").writeText("broken index")
         val repository = SearchRepository(database, settings, indexContext = context, mode = SearchBackendMode.Indexed)
         repeat(2) {
             assertEquals(listOf("local"), repository.search(provider, "local", SearchScope.Live).live.map { it.contentId })
