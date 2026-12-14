@@ -126,6 +126,17 @@ class Media3WatchioPlayerManager(
     }
 
     private fun loadIntoPlayer(media: PlaybackMedia, generation: Long) {
+        try {
+            prepareMedia(media, generation)
+        } catch (error: RuntimeException) {
+            if (error !is IllegalArgumentException && error !is IllegalStateException) throw error
+            failoverDiagnostics.trace("prepare-failed generation=$generation type=${error.javaClass.simpleName}")
+            player?.stop()
+            mutableState.value = WatchioPlayerState.Failed("This stream format is not supported on this device.", currentMetadata)
+        }
+    }
+
+    private fun prepareMedia(media: PlaybackMedia, generation: Long) {
         val exoPlayer = ensurePlayer()
         val dataSourceFactory = when (media.sourceType) {
             PlaybackSourceType.Remote -> DefaultHttpDataSource.Factory()

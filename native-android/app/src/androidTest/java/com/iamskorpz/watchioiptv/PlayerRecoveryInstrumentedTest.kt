@@ -106,4 +106,18 @@ class PlayerRecoveryInstrumentedTest {
         }
         Unit
     }
+
+    @Test
+    fun unavailableMediaSourcePublishesFailureInsteadOfThrowing() = runBlocking {
+        val application = ApplicationProvider.getApplicationContext<WatchioNativeApplication>()
+        withContext(Dispatchers.Main) {
+            val manager = Media3WatchioPlayerManager(application, application.container.settingsRepository)
+            try {
+                manager.load(PlaybackMedia("watchio-offline://fixture", sourceType = PlaybackSourceType.OfflineCache))
+                assertTrue(manager.state.value is WatchioPlayerState.Failed)
+            } finally {
+                manager.release()
+            }
+        }
+    }
 }

@@ -171,8 +171,7 @@ class TvGuideViewModel(
             return
         }
         previewJob = viewModelScope.launch {
-            runCatching { repository.playback(channel) }
-                .onSuccess { playerManager.load(it) }
+            runCatching { playerManager.load(repository.playback(channel)) }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
                     if (previewChannelId == channel.channelId) {
