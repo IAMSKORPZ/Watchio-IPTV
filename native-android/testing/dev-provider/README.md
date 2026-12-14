@@ -4,7 +4,7 @@ Use the isolated Local APK (`com.iamskorpz.watchioiptv.local`) on the S22, BRAVI
 
 | Area | Manual checks | Record |
 | --- | --- | --- |
-| Login | Fresh Xtream, Quick Login, DNS Login and M3U URL. Restart and switch providers. | Outcome and stage of failure |
+| Login | Fresh Xtream and Quick Login using the managed endpoint, plus M3U URL. Verify a managed DNS endpoint change is picked up. Restart and switch providers. | Outcome and stage of failure |
 | Catalogue | Large initial import, unchanged refresh, changed refresh and network interruption mid-refresh. | Wall time, content counts and last usable catalogue |
 | Search | Known exact, prefix, substring and typo matches. Repeat across Legacy, Indexed and Shadow, including provider isolation, rapid queries and pagination. | Result order, response time, index size and fallback |
 | Live TV | Tune, switch channels rapidly, interrupt and restore network. Check EPG and Now/Next/Later. | Switch time, first frame, buffering and recovery |

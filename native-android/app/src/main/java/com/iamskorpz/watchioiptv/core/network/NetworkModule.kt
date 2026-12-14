@@ -36,7 +36,7 @@ class NetworkModule {
 
     private fun maskingDiagnosticsInterceptor(): Interceptor = Interceptor { chain ->
         val request = chain.request()
-        if (BuildConfig.DEBUG) {
+        if (BuildConfig.DEBUG && BuildConfig.BUILD_TYPE != "local") {
             WatchioLogger.debug(
                 "Network",
                 "HTTP ${request.method} ${SensitiveUrlMasker.mask(request.url.toString())}",

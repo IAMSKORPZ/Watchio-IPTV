@@ -518,7 +518,9 @@ fun WatchioNativeApp(
                     when (destination) {
                         BootstrapDestination.Ready -> navigateHomeAsRoot(navController)
                         BootstrapDestination.DownloadsOnly -> navigateDownloadsAsRoot(navController)
-                        BootstrapDestination.NeedsXtreamLogin -> navController.navigate("providers/xtream/add") {
+                        BootstrapDestination.NeedsXtreamLogin -> navController.navigate(
+                            if (BuildConfig.BUILD_TYPE == "local") "onboarding/providers" else "providers/xtream/add",
+                        ) {
                             popUpTo("bootstrap") { inclusive = true }
                         }
                         is BootstrapDestination.AccountBlocked -> navController.navigate(
