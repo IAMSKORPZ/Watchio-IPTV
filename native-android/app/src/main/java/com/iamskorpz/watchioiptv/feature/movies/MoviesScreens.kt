@@ -112,7 +112,7 @@ import com.iamskorpz.watchioiptv.ui.components.WatchioFocusableCard
 import com.iamskorpz.watchioiptv.ui.components.WatchioPageHeader
 import com.iamskorpz.watchioiptv.ui.components.WatchioSearchTextField
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchLayout
-import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchOverlay
+import com.iamskorpz.watchioiptv.ui.components.SearchFocusDialog
 import com.iamskorpz.watchioiptv.ui.components.UnifiedPosterSearchCard
 import com.iamskorpz.watchioiptv.ui.focus.CategoryContentFocusTransferEffect
 import com.iamskorpz.watchioiptv.ui.focus.rememberCategoryContentFocusTransferState
@@ -509,9 +509,9 @@ private fun MovieSearchOverlay(
             )
         }
     }
-    BackHandler(onBack = onDismiss)
-    Box(
-        Modifier
+    SearchFocusDialog(
+        onDismiss = onDismiss,
+        modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.54f))
             .imePadding()

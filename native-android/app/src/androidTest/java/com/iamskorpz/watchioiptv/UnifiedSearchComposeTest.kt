@@ -1,6 +1,12 @@
 package com.iamskorpz.watchioiptv
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -51,6 +57,40 @@ class UnifiedSearchComposeTest {
     @Test fun emptyAndNoMatchStatesRemainReadable() {
         setContent(emptyList(), query = "missing")
         composeRule.onNodeWithText("No results").assertIsDisplayed()
+    }
+
+    @Test fun posterSearchKeepsDirectionalFocusInItsWindow() {
+        var activated = ""
+        composeRule.setContent {
+            WatchioTheme {
+                Box {
+                    TextButton(onClick = { activated = "catalogue" }, modifier = Modifier.testTag("catalogue")) {
+                        Text("Catalogue")
+                    }
+                    UnifiedSearchOverlay(
+                        title = "Search series",
+                        query = "exact",
+                        results = listOf(
+                            result(ContentType.Series, "s1", "First Series"),
+                            result(ContentType.Series, "s2", "Second Series"),
+                        ),
+                        loading = false,
+                        layout = UnifiedSearchLayout.Posters,
+                        testTagPrefix = "focus-search",
+                        onQuery = {},
+                        onResult = { activated = it.contentId },
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+        val cards = composeRule.onAllNodesWithTag("focus-search-result")
+        cards[0].performSemanticsAction(SemanticsActions.RequestFocus)
+        cards[0].assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+        cards[1].assertIsFocused()
+        composeRule.onNodeWithTag("catalogue").assertIsNotFocused()
+        cards[1].performKeyInput { pressKey(Key.DirectionCenter) }
+        composeRule.runOnIdle { assertEquals("s2", activated) }
     }
 
     private fun setContent(

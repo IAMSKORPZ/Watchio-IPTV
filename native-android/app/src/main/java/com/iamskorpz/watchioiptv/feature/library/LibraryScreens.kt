@@ -28,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,7 +63,6 @@ import com.iamskorpz.watchioiptv.ui.components.WatchioButtonVariant
 import com.iamskorpz.watchioiptv.ui.components.WatchioSurfaceRole
 import com.iamskorpz.watchioiptv.ui.components.watchioSemanticBorder
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioRadii
-import com.iamskorpz.watchioiptv.ui.components.tvSearchInput
 import com.iamskorpz.watchioiptv.ui.components.WatchioSearchTextField
 
 import androidx.compose.foundation.text.BasicTextField
@@ -82,7 +80,6 @@ fun GlobalSearchScreen(
     onClearRecents: () -> Unit = {},
 ) {
     val colors = LocalWatchioColors.current
-    val firstFocus = remember { FocusRequester() }
     BackHandler(onBack = onBack)
     Box(
         Modifier
@@ -155,8 +152,7 @@ fun GlobalSearchScreen(
                         testTag = "global-search-field",
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(56.dp)
-                            .tvSearchInput(firstFocus),
+                            .height(56.dp),
                     )
 
                     // 3. Compact Single Horizontal Filter Toolbar
