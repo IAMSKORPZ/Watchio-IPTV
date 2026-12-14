@@ -64,6 +64,7 @@ class TvGuideViewModel(
     private var ticker: Job? = null
     private var loadJob: Job? = null
     private var previewJob: Job? = null
+    private var guidePlaybackJob: Job? = null
     private var previewChannelId: String? = null
     private var selectedCategoryId: String? = initialCategoryId
     private val sourceDiscoveryAttempts = mutableSetOf<String>()
@@ -161,6 +162,7 @@ class TvGuideViewModel(
 
     fun previewChannel(channel: WatchioGuideChannel?) {
         if (channel?.channelId == previewChannelId) return
+        guidePlaybackJob?.cancel()
         previewJob?.cancel()
         previewChannelId = channel?.channelId
         mutableState.value = mutableState.value.copy(previewChannelId = previewChannelId)
@@ -171,7 +173,8 @@ class TvGuideViewModel(
         previewJob = viewModelScope.launch {
             runCatching { repository.playback(channel) }
                 .onSuccess { playerManager.load(it) }
-                .onFailure {
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
                     if (previewChannelId == channel.channelId) {
                         playerManager.stop()
                         previewChannelId = null
@@ -182,6 +185,7 @@ class TvGuideViewModel(
     }
 
     fun leaveGuide() {
+        guidePlaybackJob?.cancel()
         previewJob?.cancel()
         previewChannelId = null
         mutableState.value = mutableState.value.copy(previewChannelId = null)
@@ -189,16 +193,25 @@ class TvGuideViewModel(
     }
 
     fun playProgramme(channel: WatchioGuideChannel, programme: WatchioGuideProgramme, onStarted: () -> Unit) {
-        viewModelScope.launch {
-            if (previewChannelId != channel.channelId) {
-                playerManager.load(repository.playback(channel))
-                previewChannelId = channel.channelId
-                mutableState.value = mutableState.value.copy(previewChannelId = previewChannelId)
+        val existingPreview = previewJob.takeIf { previewChannelId == channel.channelId }
+        if (existingPreview == null) previewJob?.cancel()
+        guidePlaybackJob?.cancel()
+        guidePlaybackJob = viewModelScope.launch {
+            existingPreview?.join()
+            try {
+                if (previewChannelId != channel.channelId) {
+                    playerManager.load(repository.playback(channel))
+                    previewChannelId = channel.channelId
+                    mutableState.value = mutableState.value.copy(previewChannelId = previewChannelId)
+                }
+                onStarted()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                mutableState.value = mutableState.value.copy(errorMessage = "Unable to start playback.")
             }
-            onStarted()
         }
     }
-
     private fun load(providerId: ProviderId?, window: WatchioGuideWindow, nowEpochMs: Long) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
@@ -283,6 +296,9 @@ class TvGuideViewModel(
             repository.observeSelectedProviderId()
                 .distinctUntilChanged()
                 .collect { providerId ->
+                    if (activeProviderId != null && (previewChannelId != null || guidePlaybackJob?.isActive == true)) {
+                        leaveGuide()
+                    }
                     activeProviderId = providerId
                     val now = clock.nowEpochMs()
                     load(providerId, TvGuideTimeline.defaultWindow(now), now)
@@ -305,6 +321,7 @@ class TvGuideViewModel(
     override fun onCleared() {
         ticker?.cancel()
         loadJob?.cancel()
+        guidePlaybackJob?.cancel()
         previewJob?.cancel()
         playerManager.stop()
         super.onCleared()
