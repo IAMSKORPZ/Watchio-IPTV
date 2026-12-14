@@ -262,6 +262,16 @@ class OfflineMovieDownloadRepository(
     override suspend fun reconcile() = withContext(Dispatchers.IO) {
         if (!withContext(Dispatchers.Main.immediate) { downloadManager.isInitialized }) return@withContext
         enqueueMutex.withLock {
+            val shouldResume = withContext(Dispatchers.Main.immediate) {
+                downloadManager.downloadsPaused && downloadManager.currentDownloads.any { it.state == Download.STATE_QUEUED }
+            }
+            if (shouldResume) {
+                try {
+                    WatchioDownloadService.resumeQueued(context)
+                } catch (_: IllegalStateException) {
+                    // The foreground Downloads screen can resume the queue later.
+                }
+            }
             dao.getAll().forEach { record ->
                 val download = downloadManager.downloadIndex.getDownload(record.downloadId)
                 if (download != null) {
