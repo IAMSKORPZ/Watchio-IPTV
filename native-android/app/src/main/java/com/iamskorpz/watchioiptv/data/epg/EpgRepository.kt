@@ -176,10 +176,25 @@ class EpgRepository(
                 val counts = database.withTransaction {
                     check(isCurrentSource(source) && resolveUrl(source).toHttpUrl() == request.url) { "EPG source changed during refresh." }
                     val dao = database.epgDao()
-                    check(dao.channelCount(source.providerId) > 0) { "No published EPG to revalidate." }
+                    val channelCount = dao.channelCount(source.providerId)
+                    check(channelCount > 0) { "No published EPG to revalidate." }
                     dao.prune(source.providerId, now - KEEP_PAST_MS, now + KEEP_FUTURE_MS)
-                    dao.upsertSource(source.copy(lastRefreshAtEpochMs = now, lastErrorAtEpochMs = null, lastError = null, updatedAtEpochMs = now))
-                    dao.channelCount(source.providerId) to dao.programmeCount(source.providerId)
+                    val programmeCount = dao.programmeCount(source.providerId)
+                    dao.upsertSource(
+                        source.copy(
+                            lastRefreshAtEpochMs = now,
+                            lastSuccessAtEpochMs = now,
+                            lastErrorAtEpochMs = null,
+                            lastError = null,
+                            channelCount = channelCount,
+                            programmeCount = programmeCount,
+                            updatedAtEpochMs = now,
+                        ),
+                    )
+                    channelCount to programmeCount
+                }
+                synchronized(publishedGuides) {
+                    publishedGuides[source.providerId] = PublishedGuide(source.sourceId, request.url.toString(), now)
                 }
                 _state.value = EpgImportState.Success(source.providerId, counts.first, counts.second)
                 return EpgImportResult(source.providerId, counts.first, counts.second)

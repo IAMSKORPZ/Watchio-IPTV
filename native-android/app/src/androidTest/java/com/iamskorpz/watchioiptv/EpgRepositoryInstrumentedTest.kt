@@ -47,6 +47,7 @@ class EpgRepositoryInstrumentedTest {
     private lateinit var server: MockWebServer
     private lateinit var repository: EpgRepository
     private lateinit var secrets: InMemorySecretStore
+    private var now = 1_767_225_600_000L
 
     @Before
     fun setup() = runBlocking {
@@ -61,7 +62,7 @@ class EpgRepositoryInstrumentedTest {
             database = database,
             okHttpClient = com.iamskorpz.watchioiptv.core.network.NetworkModule().okHttpClient,
             credentialStore = ProviderCredentialStore(secrets),
-            clock = object : WatchioClock { override fun nowEpochMs(): Long = 1_767_225_600_000L },
+            clock = object : WatchioClock { override fun nowEpochMs(): Long = now },
         )
         database.providerDao().upsert(ProviderEntity("p1", "Provider", ProviderType.M3uUrl.persisted, server.url("/guide.xml").toString(), 1, 1, null, true))
         database.providerDao().upsert(ProviderEntity("xt", "Xtream", ProviderType.Xtream.persisted, server.url("/").toString().trimEnd('/'), 1, 1, null, true))
@@ -106,9 +107,13 @@ class EpgRepositoryInstrumentedTest {
         server.enqueue(MockResponse().setResponseCode(500))
         assertTrue(runCatching { repository.refresh("p1") }.isFailure)
         assertEquals(2, database.epgDao().programmeCount("p1"))
-        server.enqueue(MockResponse().setResponseCode(304))
-        val notModified = repository.refresh("p1")
-        assertEquals(2, notModified.programmeCount)
+        repeat(2) {
+            now += 60_000L
+            server.enqueue(MockResponse().setResponseCode(304))
+            val notModified = repository.refresh("p1")
+            assertEquals(2, notModified.programmeCount)
+            assertEquals(now, database.epgDao().latestSuccess("p1"))
+        }
     }
 
     @Test
