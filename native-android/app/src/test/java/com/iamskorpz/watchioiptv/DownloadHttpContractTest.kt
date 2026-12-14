@@ -2,6 +2,9 @@ package com.iamskorpz.watchioiptv
 
 import com.iamskorpz.watchioiptv.data.downloads.DownloadHttpContract
 import com.iamskorpz.watchioiptv.data.downloads.UnsafeDownloadResume
+import com.iamskorpz.watchioiptv.data.downloads.OfflineMediaStore
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -73,5 +76,16 @@ class DownloadHttpContractTest {
             assertEquals(2, server.requestCount)
             println("resume-fixture bytesReused=4096 validBodyBytes=12288 replacementBytesAdmitted=0 requests=2")
         }
+    }
+
+    @Test
+    fun orphanCleanupOnlyMatchesOldOwnedArtworkTemps() {
+        val id = "4318c973-8b2f-45d5-befb-b660c0c94642"
+        val now = 200_000_000L
+        assertTrue(OfflineMediaStore.isAbandonedArtworkTemp("$id-poster-42.tmp", 1, now))
+        assertTrue(OfflineMediaStore.isAbandonedArtworkTemp("$id-backdrop.tmp", 1, now))
+        assertFalse(OfflineMediaStore.isAbandonedArtworkTemp("$id-poster-42.tmp", now - 100, now))
+        assertFalse(OfflineMediaStore.isAbandonedArtworkTemp("$id-poster.img", 1, now))
+        assertFalse(OfflineMediaStore.isAbandonedArtworkTemp("../$id-poster.tmp", 1, now))
     }
 }

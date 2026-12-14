@@ -95,6 +95,7 @@ class OfflineMovieDownloadRepository(
     }
 
     init {
+        scope.launch { runCatching { mediaStore.pruneAbandonedArtwork(System.currentTimeMillis()) } }
         scope.launch {
             while (isActive) {
                 val active = withContext(Dispatchers.Main.immediate) { downloadManager.currentDownloads }

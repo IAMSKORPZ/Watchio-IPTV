@@ -63,6 +63,14 @@ class OfflineMediaStore(
         }
     }
 
+    internal fun pruneAbandonedArtwork(now: Long) {
+        val directory = File(rootDirectory, "artwork")
+        if (!directory.isDirectory || directory.canonicalFile.parentFile != rootDirectory.canonicalFile) return
+        directory.listFiles()?.forEach { file ->
+            if (isAbandonedArtworkTemp(file.name, file.lastModified(), now) && file.isFile) file.delete()
+        }
+    }
+
     internal fun hasPublishedMedia(downloadId: String, length: Long): Boolean {
         val key = cacheKey(downloadId)
         val expected = length.takeIf { it > 0 } ?: ContentMetadata.getContentLength(cache.getContentMetadata(key))
@@ -160,6 +168,13 @@ class OfflineMediaStore(
     }
 
     companion object {
+        private val artworkTemp = Regex(
+            """[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}-(?:poster|backdrop|thumbnail)(?:-\d+)?\.tmp""",
+        )
+
+        internal fun isAbandonedArtworkTemp(name: String, modifiedMs: Long, nowMs: Long): Boolean =
+            artworkTemp.matches(name) && modifiedMs > 0 && nowMs - modifiedMs >= 24 * 60 * 60 * 1_000L
+
         private const val VALIDATOR = "watchio-etag"
         private const val RESOURCE_ID = "watchio-resource"
         private const val RESOURCE_LENGTH = "watchio-length"
