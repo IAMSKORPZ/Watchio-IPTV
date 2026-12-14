@@ -1064,6 +1064,10 @@ class CatalogRefreshPhase1Test {
             override suspend fun findById(downloadId: String): OfflineDownloadEntity? = offlineRows[downloadId]
             override suspend fun findByContent(providerId: String, contentId: String): OfflineDownloadEntity? =
                 offlineRows.values.firstOrNull { it.providerId == providerId && it.contentId == contentId }
+            override suspend fun findByIdentity(providerId: String, contentId: String, contentType: String, showId: String?): OfflineDownloadEntity? =
+                offlineRows.values.firstOrNull {
+                    it.providerId == providerId && it.contentId == contentId && it.contentType == contentType && it.showId == showId
+                }
             override suspend fun getSeason(providerId: String, showId: String, seasonNumber: Int): List<OfflineDownloadEntity> =
                 offlineRows.values.filter { it.providerId == providerId && it.showId == showId && it.seasonNumber == seasonNumber }
             override fun findByIdBlocking(downloadId: String): OfflineDownloadEntity? = offlineRows[downloadId]
