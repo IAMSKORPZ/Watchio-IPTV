@@ -88,4 +88,14 @@ class DownloadHttpContractTest {
         assertFalse(OfflineMediaStore.isAbandonedArtworkTemp("$id-poster.img", 1, now))
         assertFalse(OfflineMediaStore.isAbandonedArtworkTemp("../$id-poster.tmp", 1, now))
     }
+
+    @Test
+    fun rejectsProviderErrorDocumentsServedWithSuccessStatus() {
+        for (type in listOf("text/html; charset=UTF-8", "application/json", "application/xml")) {
+            assertThrows(java.io.IOException::class.java) { DownloadHttpContract.requireBinaryMedia(type) }
+        }
+        DownloadHttpContract.requireBinaryMedia("video/mp4")
+        DownloadHttpContract.requireBinaryMedia("application/octet-stream")
+        DownloadHttpContract.requireBinaryMedia(null)
+    }
 }

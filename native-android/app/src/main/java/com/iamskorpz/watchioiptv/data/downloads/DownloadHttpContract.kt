@@ -10,6 +10,13 @@ internal object DownloadHttpContract {
             it.substring(1, it.lastIndex).all { character -> character in '!'..'~' && character != '"' }
     }
 
+    fun requireBinaryMedia(contentType: String?) {
+        val type = contentType?.substringBefore(';')?.trim()?.lowercase() ?: return
+        if (type.startsWith("text/") || type in setOf("application/json", "application/xml", "application/problem+json")) {
+            throw IOException("Provider did not return binary download media.")
+        }
+    }
+
     private val contentRange = Regex("""bytes (\d+)-(\d+)/(\d+)""")
 
     fun validate(

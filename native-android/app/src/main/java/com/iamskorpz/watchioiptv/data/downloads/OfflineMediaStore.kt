@@ -111,6 +111,7 @@ class OfflineMediaStore(
                 fun header(name: String): String? =
                     upstream.responseHeaders.entries.firstOrNull { it.key.equals(name, true) }?.value?.singleOrNull()
 
+                DownloadHttpContract.requireBinaryMedia(header("Content-Type"))
                 val tag = DownloadHttpContract.strongTag(header("ETag"))
                 val resource = MessageDigest.getInstance("SHA-256").digest(upstream.uri.toString().toByteArray())
                     .joinToString("") { "%02x".format(it) }
