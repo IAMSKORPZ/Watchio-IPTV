@@ -2,6 +2,8 @@ package com.iamskorpz.watchioiptv.epgbenchmark
 
 import com.iamskorpz.watchioiptv.data.epg.XmlTvParser
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 
 fun main(args: Array<String>) = runBlocking {
@@ -15,7 +17,20 @@ fun main(args: Array<String>) = runBlocking {
             }
             writer.appendLine("</tv>")
         }
+        val sampleHeap = args.getOrNull(1) == "heap"
+        val runtime = Runtime.getRuntime()
+        fun usedHeap(): Long = runtime.totalMemory() - runtime.freeMemory()
         repeat(3) { run ->
+            if (sampleHeap) System.gc()
+            val initialHeap = usedHeap()
+            val sampling = AtomicBoolean(sampleHeap)
+            var peakHeap = initialHeap
+            val sampler = if (sampleHeap) thread(isDaemon = true) {
+                while (sampling.get()) {
+                    peakHeap = maxOf(peakHeap, usedHeap())
+                    Thread.sleep(5)
+                }
+            } else null
             var count = 0
             var checksum = 0L
             val started = System.nanoTime()
@@ -26,7 +41,12 @@ fun main(args: Array<String>) = runBlocking {
                 })
             }
             check(count == rows)
-            println("rows=$rows bytes=${Files.size(path)} run=$run parseMs=${(System.nanoTime() - started) / 1e6} checksum=$checksum")
+            val parseMs = (System.nanoTime() - started) / 1e6
+            sampling.set(false)
+            sampler?.join()
+            if (sampleHeap) System.gc()
+            val memory = if (sampleHeap) " sampledPeakBytes=$peakHeap retainedDeltaBytes=${usedHeap() - initialHeap}" else ""
+            println("rows=$rows bytes=${Files.size(path)} run=$run parseMs=$parseMs checksum=$checksum$memory")
         }
     } finally {
         Files.deleteIfExists(path)

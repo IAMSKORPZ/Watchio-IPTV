@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Output,[string]$Baseline,[int[]]$Sizes=@(10000,100000,250000,500000,1000000))
+param([Parameter(Mandatory)][string]$Output,[string]$Baseline,[switch]$SampleHeap,[int[]]$Sizes=@(10000,100000,250000,500000,1000000))
 $ErrorActionPreference = 'Stop'
 $java = "$env:USERPROFILE\.jdks\jbr-21.0.11\bin\java.exe"
 $cache = "$env:USERPROFILE\.gradle\caches\modules-2\files-2.1"
@@ -14,7 +14,16 @@ if ($Baseline) {
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 $jar = Join-Path $Output 'epg.jar'
-& $java -cp ($jars -join ';') org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath ($jars -join ';') -d $jar $parser (Join-Path $src 'EpgModels.kt') (Join-Path $PSScriptRoot 'XmlTvBenchmark.kt') (Join-Path $PSScriptRoot 'XmlTvRegression.kt') (Join-Path $PSScriptRoot 'MetadataRequestsBenchmark.kt') (Join-Path $main 'core/model/Ids.kt') (Join-Path $main 'core/network/DetailRequests.kt')
+$sources = @(
+    $parser
+    (Join-Path $src 'EpgModels.kt')
+    (Join-Path $PSScriptRoot 'XmlTvBenchmark.kt')
+    (Join-Path $PSScriptRoot 'MetadataRequestsBenchmark.kt')
+    (Join-Path $main 'core/model/Ids.kt')
+    (Join-Path $main 'core/network/DetailRequests.kt')
+)
+if (-not $Baseline) { $sources += Join-Path $PSScriptRoot 'XmlTvRegression.kt' }
+& $java -cp ($jars -join ';') org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath ($jars -join ';') -d $jar @sources
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if (-not $Baseline) {
     & $java -cp "$jar;$($jars[1]);$($jars[3]);$($jars[5])" com.iamskorpz.watchioiptv.epgbenchmark.XmlTvRegressionKt
@@ -23,6 +32,7 @@ if (-not $Baseline) {
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 foreach ($size in $Sizes) {
-    & $java -Xms32m -Xmx128m -cp "$jar;$($jars[1]);$($jars[3]);$($jars[5])" com.iamskorpz.watchioiptv.epgbenchmark.XmlTvBenchmarkKt $size
+    $parameters = if ($SampleHeap) { @($size, "heap") } else { @($size) }
+    & $java -Xms32m -Xmx128m -cp "$jar;$($jars[1]);$($jars[3]);$($jars[5])" com.iamskorpz.watchioiptv.epgbenchmark.XmlTvBenchmarkKt @parameters
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }

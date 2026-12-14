@@ -22,14 +22,18 @@ for (const rows of sizes.length ? sizes : [10000, 100000, 250000, 500000]) {
   db.exec("INSERT INTO providers (id, type, displayName, enabled, createdAtEpochMs, updatedAtEpochMs) VALUES ('p','xtream','Fixture',1,0,0)");
   db.exec("INSERT INTO epg_import_channels VALUES ('fixture','p','one','One','one',NULL,0)");
   const stage = db.prepare('INSERT INTO epg_import_programmes (sessionId,providerId,epgChannelId,programmeId,title,description,startTimeEpochMs,endTimeEpochMs,updatedAtEpochMs) VALUES (?,?,?,?,?,NULL,?,?,0)');
+  const stagingStarted = performance.now();
   db.exec('BEGIN');
   for (let i = 0; i < rows; i++) stage.run('fixture', 'p', 'one', String(i), 'Title', i * 30, i * 30 + 30);
   db.exec('COMMIT');
+  const stagingMs = performance.now() - stagingStarted;
 
   const page = db.prepare("SELECT * FROM epg_import_programmes WHERE sessionId='fixture' ORDER BY epgChannelId, startTimeEpochMs LIMIT 1000 OFFSET ?");
   const insert = db.prepare('INSERT INTO epg_programmes VALUES (?,?,?,?,?,?,?,?)');
   const params = { providerId: 'p', sessionId: 'fixture' };
   for (const path of ['paged', 'set-based']) {
+    const changes = db.prepare("SELECT total_changes() AS n");
+    const beforeWrites = changes.get().n;
     const t = performance.now();
     db.exec('BEGIN');
     if (path === 'paged') {
@@ -42,6 +46,8 @@ for (const rows of sizes.length ? sizes : [10000, 100000, 250000, 500000]) {
     }
     db.exec('COMMIT');
     const publishMs = performance.now() - t;
+    const writes = changes.get().n - beforeWrites;
+    const sqliteBytes = db.prepare("PRAGMA page_count").get().page_count * db.prepare("PRAGMA page_size").get().page_size;
     assert.equal(db.prepare('SELECT count(*) n FROM epg_programmes').get().n, rows);
     const current = db.prepare("SELECT programmeId FROM epg_programmes WHERE providerId='p' AND epgChannelId='one' AND startTimeEpochMs <= ? AND endTimeEpochMs > ? ORDER BY startTimeEpochMs DESC LIMIT 1");
     const times = [];
@@ -52,7 +58,16 @@ for (const rows of sizes.length ? sizes : [10000, 100000, 250000, 500000]) {
       if (sample >= 10) times.push(performance.now() - before);
     }
     times.sort((a, b) => a - b);
-    console.log(JSON.stringify({ rows, path, publishMs, p50: times[499], p95: times[949], p99: times[989] }));
+    console.log(JSON.stringify({ rows, path, stagingMs, publishMs, writes, sqliteBytes, p50: times[499], p95: times[949], p99: times[989] }));
+    if (path === 'set-based' && rows === 10000) {
+      db.exec("CREATE TEMP TRIGGER stop_publication BEFORE INSERT ON epg_programmes BEGIN SELECT RAISE(ABORT,'fixture interruption'); END");
+      db.exec('BEGIN; DELETE FROM epg_channels');
+      db.prepare(sql('publishStagedChannels')).run(params);
+      assert.throws(() => db.prepare(sql('publishStagedProgrammes')).run(params), /fixture interruption/);
+      db.exec('ROLLBACK; DROP TRIGGER stop_publication');
+      assert.equal(db.prepare('SELECT count(*) n FROM epg_programmes').get().n, rows);
+      console.log('Publication rollback preserved the previous guide.');
+    }
     db.exec('DELETE FROM epg_channels');
   }
   db.close();
