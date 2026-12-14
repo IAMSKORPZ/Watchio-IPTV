@@ -110,7 +110,7 @@ class AppContainer(context: Context) {
         .build()
 
     private val searchGeneration = SearchCatalogGeneration()
-    private val searchMode = if (com.iamskorpz.watchioiptv.BuildConfig.APPLICATION_ID.endsWith(".uitest")) {
+    private val searchMode = if (AppVariantBindings.searchExperimentsEnabled) {
         when (appContext.getSharedPreferences("watchio_search_experiment", Context.MODE_PRIVATE).getString("mode", null)) {
             "shadow" -> SearchBackendMode.Shadow
             "indexed" -> SearchBackendMode.Indexed
