@@ -349,7 +349,6 @@ class LiveTvViewModel(
                     } else null,
                 ),
             )
-            updateNowNext(channel)
             historyRepository.upsert(
                 HistoryItem(
                     providerId = channel.providerId,
