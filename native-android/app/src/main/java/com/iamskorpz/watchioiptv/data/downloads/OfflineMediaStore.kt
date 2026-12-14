@@ -44,7 +44,24 @@ class OfflineMediaStore(
         .setCache(cache)
         .setUpstreamDataSourceFactory(null)
 
-    val downloadDataSourceFactory: DataSource.Factory = remoteFactory
+    val downloadDataSourceFactory = DataSource.Factory {
+        val source = remoteFactory.createDataSource()
+        object : DataSource by source {
+            private var requestedUri: Uri? = null
+
+            override fun open(dataSpec: DataSpec): Long = source.open(dataSpec).also {
+                requestedUri = dataSpec.uri
+            }
+
+            // Cache identity remains the opaque URI even if the HTTP transport redirected.
+            override fun getUri(): Uri? = requestedUri
+
+            override fun close() {
+                requestedUri = null
+                source.close()
+            }
+        }
+    }
 
     internal fun hasPublishedMedia(downloadId: String, length: Long): Boolean {
         val key = cacheKey(downloadId)
