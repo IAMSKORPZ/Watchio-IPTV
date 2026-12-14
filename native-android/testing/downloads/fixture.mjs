@@ -1,8 +1,11 @@
 import { createServer } from 'node:http';
-import { open, stat } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { mkdtemp, open, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
 const [command, file, mode = 'normal'] = process.argv.slice(2);
@@ -64,6 +67,8 @@ const url = 'http://127.0.0.1:' + server.address().port + '/watchio-offline-fixt
 if (!sample) {
   console.log('Fixture ready on loopback, mode=' + mode);
 } else {
+  const directory = await mkdtemp(join(tmpdir(), "watchio-download-benchmark-"));
+  const target = join(directory, "fixture.partial");
   try {
     const retained = 4 * 1024 * 1024;
     for (const [name, headers] of [
@@ -71,6 +76,8 @@ if (!sample) {
       ['validated range', { Range: 'bytes=' + retained + '-', 'If-Range': '"' + digest + '"' }],
       ['changed validator', { Range: 'bytes=' + retained + '-', 'If-Range': '"old"' }],
     ]) {
+      const resuming = name === "validated range";
+      if (resuming) await writeFile(target, sample.subarray(0, retained));
       const start = performance.now();
       const response = await fetch(url, { headers });
       if (name === 'changed validator') {
@@ -81,12 +88,18 @@ if (!sample) {
       }
       const expected = name === 'validated range' ? size - retained : size;
       assert.equal(response.status, name === 'validated range' ? 206 : 200);
-      const bytes = (await response.arrayBuffer()).byteLength;
+      await pipeline(Readable.fromWeb(response.body), createWriteStream(target, { flags: resuming ? 'a' : 'w' }));
+      const elapsedMs = performance.now() - start;
+      const publishedBytes = (await stat(target)).size;
+      const bytes = publishedBytes - (resuming ? retained : 0);
       assert.equal(bytes, expected);
-      console.log(JSON.stringify({ name, requests: 1, bytes, elapsedMs: performance.now() - start }));
+      assert.equal(publishedBytes, size);
+      console.log(JSON.stringify({ name, requests: 1, bytes, publishedBytes, elapsedMs }));
     }
   } finally {
     server.closeAllConnections();
     server.close();
+    await unlink(target).catch(error => { if (error.code !== "ENOENT") throw error; });
+    await rmdir(directory);
   }
 }

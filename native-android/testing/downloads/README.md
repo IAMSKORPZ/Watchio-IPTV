@@ -8,7 +8,7 @@ Run the host transfer fixture:
 node native-android/testing/downloads/fixture.mjs benchmark
 ```
 
-This streams a deterministic 16 MiB response over loopback. A full restart reads 16 MiB. A valid Range response after 4 MiB reads the remaining 12 MiB. A changed validator returns 200 and the fixture admits zero bytes to the partial. The host comparison excludes Media3, Android storage and real-network measurements. Recorded elapsed times are sample times on this host.
+This streams a deterministic 16 MiB response over loopback. A full restart reads 16 MiB. A valid Range response after 4 MiB reads the remaining 12 MiB. A changed validator returns 200 and the fixture admits zero bytes to the partial. The host comparison excludes Media3, Android storage and real-network measurements. The timed comparison streams into a temporary file and verifies the published length. Timings include loopback and host file I/O.
 
 For isolated device validation, serve the fixture with:
 
