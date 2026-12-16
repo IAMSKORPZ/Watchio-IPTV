@@ -51,7 +51,12 @@ class XmlTvParser(private val maxDecodedBytes: Long = 512L * 1024 * 1024) {
         var event = parser.eventType
         while (event != XmlPullParser.START_TAG && event != XmlPullParser.END_DOCUMENT) {
             event = parser.nextToken()
-            require(event != XmlPullParser.DOCDECL) { "XMLTV document types are disabled." }
+            if (event == XmlPullParser.DOCDECL) {
+                // XMLTV feeds may declare the standard DTD. The parser must never load it.
+                require(standardXmlTvDeclaration.matches(parser.text.orEmpty().trim())) {
+                    "Unsupported XMLTV document type."
+                }
+            }
         }
         require(event == XmlPullParser.START_TAG && parser.name == "tv") { "Invalid XMLTV root." }
         val digest = MessageDigest.getInstance("SHA-256")
@@ -167,6 +172,7 @@ class XmlTvParser(private val maxDecodedBytes: Long = 512L * 1024 * 1024) {
     private fun String.collapse(): String = replace(whitespace, " ").trim()
 
     private companion object {
+        val standardXmlTvDeclaration = Regex("""tv(?:\s+SYSTEM\s+(?:"xmltv\.dtd"|'xmltv\.dtd'))?""")
         val timestamp = Regex("""(\d{14})(?:\s*([+-])(\d{2}):?(\d{2})|\s*Z)?""")
         val whitespace = Regex("\\s+")
         const val hex = "0123456789abcdef"

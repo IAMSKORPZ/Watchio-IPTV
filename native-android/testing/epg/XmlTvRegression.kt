@@ -18,6 +18,8 @@ fun main() = runBlocking {
         })
         check(counts == (1 to 1))
     }
+    val standardDeclaration = """<!DOCTYPE tv SYSTEM "xmltv.dtd"><tv><channel id="x"><display-name>News</display-name></channel></tv>"""
+    check(parser.parse(standardDeclaration.byteInputStream(), { check(it.displayName == "News") }, {}) == (1 to 0))
     val bad = listOf(
         """<!DOCTYPE tv [<!ENTITY bad SYSTEM "file:///invalid">]><tv><channel id="x"><display-name>&bad;</display-name></channel></tv>""",
         """<tv><channel id="x"><display-name>Truncated</display-name>""",
