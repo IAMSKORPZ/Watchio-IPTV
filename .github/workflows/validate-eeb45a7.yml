@@ -1,0 +1,31 @@
+name: Isolated Android validation
+on:
+  push:
+    branches: [validation/uitest-eeb45a7]
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: eeb45a7b6f7b070336f36442457eb68f68be7b5f
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare emulator
+        run: |
+          sudo setfacl -m u:"$USER":rw /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-34;google_apis;x86_64"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n isolated -k "system-images;android-34;google_apis;x86_64" -d pixel_5
+      - name: Run isolated suite
+        working-directory: native-android
+        run: |
+          "$ANDROID_HOME/emulator/emulator" -avd isolated -no-window -no-audio -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 360 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 5; done'
+          adb shell input keyevent 82
+          bash gradlew connectedUitestAndroidTest
