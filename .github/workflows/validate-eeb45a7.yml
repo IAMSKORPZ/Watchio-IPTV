@@ -7,6 +7,9 @@ permissions:
 jobs:
   isolated:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+      ANDROID_USER_HOME: /home/runner/.android
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -19,12 +22,15 @@ jobs:
           java-version: '21'
       - name: Prepare emulator
         run: |
+          mkdir -p "$ANDROID_AVD_HOME"
           sudo setfacl -m u:"$USER":rw /dev/kvm
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-33;default;x86_64"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n isolated -k "system-images;android-33;default;x86_64" -d pixel_5
       - name: Run isolated suite
         working-directory: native-android
         run: |
+          find "$HOME" -name isolated.ini -print
+          "$ANDROID_HOME/emulator/emulator" -list-avds
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd isolated -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim -no-metrics -no-snapshot-save -memory 2048 -cores 2 -camera-back none > "$RUNNER_TEMP/emulator.log" 2>&1 &
