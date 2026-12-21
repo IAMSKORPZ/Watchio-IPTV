@@ -29,7 +29,7 @@ Active app: `native-android/`
 Compose UI -> ViewModel -> Repository -> Room / DataStore / provider APIs
 ```
 
-Kotlin, Jetpack Compose, AppContainer manual DI, Room schema v6, DataStore, secure credential storage, WorkManager, OkHttp/Retrofit, and Media3/ExoPlayer are current architecture. Historical Flutter migration notes are archived under `native-android/docs/historical/`; they are not current implementation guidance.
+Kotlin, Jetpack Compose, AppContainer manual DI, Room schema v10, DataStore, secure credential storage, WorkManager, OkHttp/Retrofit, and Media3/ExoPlayer are current architecture. Historical Flutter migration notes are archived under `native-android/docs/historical/`; they are not current implementation guidance.
 
 ## Build
 
