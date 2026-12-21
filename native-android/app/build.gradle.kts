@@ -36,6 +36,7 @@ fun verifySigningIdentity(identity: WatchioSigningIdentity, values: Map<String, 
 }
 
 android {
+    packaging.resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
     namespace = "com.iamskorpz.watchioiptv"
     compileSdk = 36
 
@@ -242,6 +243,7 @@ ksp {
 }
 
 dependencies {
+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.compose.bom))

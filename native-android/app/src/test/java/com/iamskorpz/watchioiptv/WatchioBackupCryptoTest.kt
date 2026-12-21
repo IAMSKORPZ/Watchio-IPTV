@@ -19,6 +19,19 @@ import org.junit.Test
 class WatchioBackupCryptoTest {
     private val crypto = WatchioBackupCrypto()
 
+    @Test fun missingPlatformFactoryPreservesBackupCompatibilityBothWays() {
+        val legacy = WatchioBackupCrypto(keyFactory = { throw java.security.NoSuchAlgorithmException() })
+        val payload = fixture()
+        val password = "synthetic-\u00e9-\uD83D\uDE80"
+        val existing = crypto.encrypt(payload, password.toCharArray())
+        assertEquals(payload, legacy.decrypt(existing, password.toCharArray()))
+        val portable = legacy.encrypt(payload, password.toCharArray())
+        assertEquals(payload, crypto.decrypt(portable, password.toCharArray()))
+        assertThrows(IllegalArgumentException::class.java) {
+            legacy.decrypt(portable, "incorrect-test-password".toCharArray())
+        }
+    }
+
     @Test fun backupInputIsRejectedBeforeReadingPastConfiguredLimit() {
         val input = ByteArrayInputStream(byteArrayOf(1, 2, 3, 4, 5))
 

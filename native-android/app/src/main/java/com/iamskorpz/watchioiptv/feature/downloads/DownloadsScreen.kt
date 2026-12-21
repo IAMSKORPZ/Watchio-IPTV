@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -31,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +65,7 @@ import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioTypography
 import com.iamskorpz.watchioiptv.ui.theme.watchioScreenBackgroundColor
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun DownloadsScreen(
@@ -162,8 +165,22 @@ private fun DownloadsLibrary(
     val colors = LocalWatchioColors.current
     val posterTokens = LocalWatchioPosterTokens.current
     val firstFocus = remember { FocusRequester() }
+    val gridState = rememberLazyGridState()
     val focusKey = state.focusRestoreKey ?: if (state.selectedCategory == DownloadsCategory.Movies) state.movies.firstOrNull()?.downloadId else state.shows.firstOrNull()?.showKey
-    LaunchedEffect(state.selectedCategory, focusKey) { if (focusKey != null) runCatching { firstFocus.requestFocus() } }
+    LaunchedEffect(state.selectedCategory, focusKey) {
+        if (focusKey != null) {
+            val index = if (state.selectedCategory == DownloadsCategory.Movies) {
+                state.movies.indexOfFirst { it.downloadId == focusKey }
+            } else {
+                state.shows.indexOfFirst { it.showKey == focusKey }
+            }
+            if (index >= 0) {
+                gridState.scrollToItem(index)
+                snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.key == focusKey } }.first { it }
+                firstFocus.requestFocus()
+            }
+        }
+    }
     Column(
         Modifier.fillMaxSize().background(watchioScreenBackgroundColor()).padding(horizontal = 18.dp, vertical = 14.dp).testTag("downloads-screen"),
     ) {
@@ -195,6 +212,7 @@ private fun DownloadsLibrary(
                     tag = "downloads-empty-shows",
                 )
                 else -> LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(posterTokens.gridMinWidth),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),

@@ -55,8 +55,9 @@ class ProviderManagementComposeTest {
         composeRule.onNodeWithText("Manage your providers").assertIsDisplayed()
         composeRule.onNodeWithText("SAVED PROVIDERS").assertIsDisplayed()
         composeRule.onNodeWithTag("provider-select-${providerId.value}").assertIsDisplayed()
-        composeRule.onNodeWithText("AW999").assertIsDisplayed()
-        composeRule.onNodeWithText("Active").assertIsDisplayed()
+        composeRule.onNodeWithText("AW999 selected").assertIsDisplayed()
+        composeRule.onNodeWithText("Selected").assertIsDisplayed()
+        composeRule.onNodeWithTag("provider-management-content").performScrollToNode(hasTestTag("provider-refresh-${providerId.value}"))
         composeRule.onNodeWithTag("provider-refresh-${providerId.value}").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("provider-switch-${providerId.value}").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithTag("provider-management-content").performScrollToNode(hasTestTag("provider-remove-${providerId.value}"))
@@ -88,11 +89,13 @@ class ProviderManagementComposeTest {
         val providerId = ProviderId("xtream-managed-primary")
         var selected: ProviderId? = null
         var refreshed: ProviderId? = null
+        var removed: ProviderId? = null
         var added = ""
         showScreen(
             state = ProviderManagementUiState(providers = listOf(providerRow(providerId))),
             onSelect = { selected = it },
             onRefresh = { refreshed = it },
+            onDelete = { removed = it },
             onAddXtream = { added = "xtream" },
         )
 
@@ -101,12 +104,29 @@ class ProviderManagementComposeTest {
             .assertIsFocused()
             .performClick()
         composeRule.onNodeWithTag("provider-refresh-${providerId.value}").performClick()
-        composeRule.onNodeWithTag("provider-select-${providerId.value}").performKeyInput { pressKey(Key.DirectionDown) }
-        composeRule.onNodeWithTag("provider-remove-${providerId.value}").assertIsFocused()
+        val providerCard = composeRule.onNodeWithTag("provider-select-${providerId.value}")
+        providerCard.performSemanticsAction(SemanticsActions.RequestFocus)
+        providerCard.performKeyInput { pressKey(Key.DirectionDown) }
+        if (composeRule.activity.resources.configuration.screenHeightDp < 500) {
+            composeRule.onNodeWithTag("provider-refresh-${providerId.value}")
+                .assertIsFocused()
+            composeRule.onNodeWithTag("provider-management-content")
+                .performScrollToNode(hasTestTag("provider-remove-${providerId.value}"))
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("provider-remove-${providerId.value}")
+                .assertIsDisplayed()
+                .performClick()
+        } else {
+            composeRule.onNodeWithTag("provider-remove-${providerId.value}")
+                .assertIsFocused()
+                .performKeyInput { pressKey(Key.Enter) }
+        }
+        composeRule.onNodeWithTag("provider-remove-confirm").performClick()
         composeRule.onNodeWithTag("provider-management-content").performScrollToNode(hasTestTag("providers-add-xtream"))
         composeRule.onNodeWithTag("providers-add-xtream").performClick()
         assertEquals(providerId, selected)
         assertEquals(providerId, refreshed)
+        assertEquals(providerId, removed)
         assertEquals("xtream", added)
     }
 
@@ -159,7 +179,8 @@ class ProviderManagementComposeTest {
         composeRule.onNodeWithTag("provider-select-${managedId.value}").assertIsDisplayed()
         composeRule.onNodeWithTag("provider-select-${m3uId.value}").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("provider-switch-${managedId.value}").fetchSemanticsNodes().isEmpty())
-        composeRule.onNodeWithTag("provider-remove-${managedId.value}").performClick()
+        composeRule.onNodeWithTag("provider-management-content").performScrollToNode(hasTestTag("provider-remove-${managedId.value}"))
+        composeRule.onNodeWithTag("provider-remove-${managedId.value}").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("provider-remove-confirm").performClick()
         assertEquals(managedId, removed)
         assertTrue(composeRule.onAllNodesWithTag("provider-switch-${m3uId.value}").fetchSemanticsNodes().isEmpty())

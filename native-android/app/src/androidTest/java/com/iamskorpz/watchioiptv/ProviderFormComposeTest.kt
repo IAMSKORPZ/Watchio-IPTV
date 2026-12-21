@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.iamskorpz.watchioiptv.feature.provider.XtreamProviderFormState
 import com.iamskorpz.watchioiptv.ui.XtreamProviderScreen
@@ -219,7 +221,10 @@ class ProviderFormComposeTest {
             }
         }
 
-        composeRule.onNodeWithTag("xtream-username").performKeyInput { pressKey(Key.DirectionCenter) }
+        composeRule.onNodeWithTag("xtream-username").performSemanticsAction(SemanticsActions.RequestFocus) { requestFocus ->
+            assertTrue(requestFocus())
+        }
+        composeRule.onNodeWithTag("xtream-username").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
         composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
         composeRule.onNodeWithTag("xtream-username").assertIsFocused()
         composeRule.runOnIdle { assertEquals(0, backCount) }

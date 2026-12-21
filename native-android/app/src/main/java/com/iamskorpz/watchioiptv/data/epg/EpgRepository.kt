@@ -329,7 +329,7 @@ class EpgRepository(
         return when {
             contentEncoding == "gzip" || magic -> GZIPInputStream(buffered)
             contentEncoding == "br" || (contentEncoding == null && url.endsWith(".br", ignoreCase = true)) ->
-                BrotliInputStream(buffered)
+                BrotliInputStream(buffered).buffered()
             contentEncoding == null || contentEncoding == "identity" -> buffered
             else -> throw IOException("Unsupported EPG content encoding.")
         }

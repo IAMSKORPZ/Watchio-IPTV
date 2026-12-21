@@ -52,6 +52,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 
 class BackupRestoreComposeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -117,7 +118,9 @@ class BackupRestoreComposeTest {
     @Test fun missingDocumentPickersShowSafeErrorsAndRestoreFocus() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val viewModel = createViewModel(context)
+        lateinit var inputModeManager: InputModeManager
         compose.setContent {
+            inputModeManager = LocalInputModeManager.current
             WatchioTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     BackupRestoreScreen(
@@ -132,6 +135,9 @@ class BackupRestoreComposeTest {
 
         compose.onNodeWithTag("backup-password").performTextInput("safe-password")
         compose.onNodeWithTag("backup-password-confirm").performTextInput("safe-password")
+        compose.runOnIdle {
+            assertTrue("Test must enter keyboard input mode", inputModeManager.requestInputMode(InputMode.Keyboard))
+        }
         compose.onNodeWithTag("backup-create").performClick()
         compose.waitUntil(30_000) { viewModel.state.value.error != null }
         compose.onNodeWithText("No compatible document picker is available to save this backup.")

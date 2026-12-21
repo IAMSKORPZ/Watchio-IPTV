@@ -28,8 +28,8 @@ internal fun isTvSearchActivationKey(key: Key, type: KeyEventType): Boolean =
 fun Modifier.tvSearchInput(focusRequester: FocusRequester): Modifier {
     val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(focusRequester, keyboardController) {
-        focusRequester.requestFocus()
         withFrameNanos { }
+        focusRequester.requestFocus()
         keyboardController?.show()
     }
     return focusRequester(focusRequester)

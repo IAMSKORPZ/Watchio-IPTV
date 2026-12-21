@@ -1,6 +1,12 @@
 package com.iamskorpz.watchioiptv
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -80,10 +86,13 @@ class DownloadsComposeTest {
     fun restoredMovieFocusTargetsNearestRemainingPoster() {
         val first = item("first", OfflineDownloadState.Completed, 100)
         val second = item("second", OfflineDownloadState.Completed, 100)
+        var focusRestoreKey by mutableStateOf<String?>(null)
+        lateinit var inputModeManager: InputModeManager
         composeRule.setContent {
+            inputModeManager = LocalInputModeManager.current
             WatchioTheme {
                 DownloadsScreen(
-                    state = DownloadsUiState(loading = false, movies = listOf(first, second), focusRestoreKey = "second"),
+                    state = DownloadsUiState(loading = false, movies = listOf(first, second), focusRestoreKey = focusRestoreKey),
                     onCategory = {}, onMovie = {}, onShow = {}, onSeason = { _, _ -> },
                     onBack = {}, onPause = {}, onResume = {}, onRetry = {}, onCancel = {}, onDelete = {}, onPlay = {},
                     onDismissDelete = {}, onConfirmDelete = {},
@@ -91,7 +100,10 @@ class DownloadsComposeTest {
             }
         }
 
-        composeRule.waitForIdle()
+        composeRule.runOnIdle {
+            assertEquals(true, inputModeManager.requestInputMode(InputMode.Keyboard))
+            focusRestoreKey = "second"
+        }
         composeRule.onNodeWithTag("download-movie-second").assertIsFocused()
     }
 

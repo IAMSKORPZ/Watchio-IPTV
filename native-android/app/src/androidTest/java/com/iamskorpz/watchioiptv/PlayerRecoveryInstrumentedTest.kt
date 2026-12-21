@@ -32,6 +32,9 @@ class PlayerRecoveryInstrumentedTest {
     fun replacementIgnoresObsoleteResponseAndAuthenticationFailsOnce() = runBlocking {
         val application = ApplicationProvider.getApplicationContext<WatchioNativeApplication>()
         MockWebServer().use { server ->
+            server.start()
+            val oldUrl = server.url("/old.ts").toString()
+            val currentUrl = server.url("/current.ts").toString()
             server.enqueue(MockResponse().setHeadersDelay(4, TimeUnit.SECONDS).setResponseCode(503))
             server.enqueue(MockResponse().setResponseCode(401))
             val manager = withContext(Dispatchers.Main) {
@@ -39,14 +42,14 @@ class PlayerRecoveryInstrumentedTest {
             }
             try {
                 withContext(Dispatchers.Main) {
-                    manager.load(PlaybackMedia(server.url("/old.ts").toString()))
+                    manager.load(PlaybackMedia(oldUrl))
                 }
                 assertEquals("/old.ts", server.takeRequest(5, TimeUnit.SECONDS)?.path)
                 withContext(Dispatchers.Main) {
-                    manager.load(PlaybackMedia(server.url("/current.ts").toString()))
+                    manager.load(PlaybackMedia(currentUrl))
                 }
                 val failed = withTimeout(8_000) { manager.state.first { it is WatchioPlayerState.Failed } }
-                assertEquals(server.url("/current.ts").toString(), failed.metadata.currentMedia?.url)
+                assertEquals(currentUrl, failed.metadata.currentMedia?.url)
                 assertEquals("/current.ts", server.takeRequest(1, TimeUnit.SECONDS)?.path)
                 assertNull(server.takeRequest(2, TimeUnit.SECONDS))
             } finally {
