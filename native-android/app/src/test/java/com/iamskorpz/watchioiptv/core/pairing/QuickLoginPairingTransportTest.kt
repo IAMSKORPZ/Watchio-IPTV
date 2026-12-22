@@ -37,6 +37,45 @@ class QuickLoginPairingTransportTest {
     }
 
     @Test
+    fun replacedReceiverRejectsAlreadyAcceptedConnection() = runBlocking {
+        val accepted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val received = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val receiver = QuickLoginReceiver(
+            scope = scope,
+            onCredentials = { received.countDown() },
+            onError = {},
+            hostProvider = { "127.0.0.1" },
+            serverFactory = { ServerSocket(0, 50, InetAddress.getLoopbackAddress()) },
+            isAllowedPeer = {
+                accepted.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            },
+        )
+        try {
+            val invitation = receiver.start()
+            Socket(InetAddress.getLoopbackAddress(), invitation.port).use { client ->
+                client.soTimeout = 5_000
+                assertTrue(accepted.await(5, TimeUnit.SECONDS))
+                val replacement = receiver.start()
+                val body = QuickLoginCrypto.encodeEnvelope(QuickLoginCrypto.encrypt(invitation, credentials)).toByteArray(Charsets.UTF_8)
+                val header = "POST /pair HTTP/1.1\r\nContent-Length: ${body.size}\r\n\r\n"
+                client.getOutputStream().apply { write(header.toByteArray()); write(body); flush() }
+                release.countDown()
+                assertEquals("HTTP/1.1 400 Bad Request", client.getInputStream().bufferedReader().readLine())
+                assertEquals(1L, received.count)
+                QuickLoginSender.send(replacement, credentials, { true }, 5_000)
+                assertTrue(received.await(5, TimeUnit.SECONDS))
+            }
+        } finally {
+            release.countDown()
+            receiver.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun unavailableReceiverFailsWithoutIndefiniteSuspend() = runBlocking {
         val closedPort = ServerSocket(0).use { it.localPort }
         val invitation = QuickLoginSession.create("127.0.0.1", closedPort, System.currentTimeMillis()).invitation

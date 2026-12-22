@@ -2,6 +2,8 @@ package com.iamskorpz.watchioiptv
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.withTransaction
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.iamskorpz.watchioiptv.core.database.FavoriteEntity
@@ -37,6 +39,7 @@ class M3uRepositoryInstrumentedTest {
     private lateinit var server: MockWebServer
     private lateinit var settings: FakeSettingsRepository
     private lateinit var repository: M3uRepository
+    private val generation = SearchCatalogGeneration()
     private var localContent: String = ""
 
     @Before
@@ -53,6 +56,8 @@ class M3uRepositoryInstrumentedTest {
             okHttpClient = NetworkModule().okHttpClient,
             settingsRepository = settings,
             clock = object : WatchioClock { override fun nowEpochMs(): Long = 2000L },
+            searchGeneration = generation,
+            runInTransaction = { block -> generation.mutate { database.withTransaction { block() } } },
             openLocalInputStream = { ByteArrayInputStream(localContent.toByteArray(Charsets.UTF_8)) },
         )
     }
@@ -131,6 +136,68 @@ class M3uRepositoryInstrumentedTest {
         assertEquals(1, repository.counts(providerId).liveCount)
         assertEquals(1, repository.counts(providerId).movieCount)
         assertEquals(1, repository.counts(providerId).seriesCount)
+    }
+
+    @Test
+    fun unchangedRefreshKeepsRowsAndPartialRefreshPublishesOnlyTheDelta() = runBlocking {
+        fun livePlaylist(vararg rows: Pair<String, String>) = buildString {
+            appendLine("#EXTM3U")
+            rows.forEach { (name, url) ->
+                appendLine("#EXTINF:-1 tvg-id=\"$name\" group-title=\"News\",$name")
+                appendLine("https://fixture.invalid/live/$url.ts")
+            }
+        }
+        val initial = livePlaylist("First" to "one", "Second" to "two")
+        server.enqueue(playlistResponse(initial))
+        val provider = repository.addUrlProvider(M3uUrlInput("Fixture", server.url("/playlist.m3u").toString()))
+        val dao = database.m3uItemDao()
+        val cached = dao.getFirstByProvider(provider, 10).associateBy { it.name }
+        dao.upsertAll(cached.values.map { it.copy(createdAtEpochMs = 111, updatedAtEpochMs = 222) })
+
+        server.enqueue(playlistResponse(initial))
+        assertTrue(repository.refresh(provider).changedSections.isEmpty())
+        assertEquals(listOf(222L, 222L), dao.getFirstByProvider(provider, 10).map { it.updatedAtEpochMs })
+
+        server.enqueue(playlistResponse(livePlaylist("First" to "rotated", "Third" to "three")))
+        assertEquals(setOf(ContentType.Live), repository.refresh(provider).changedSections)
+        val after = dao.getFirstByProvider(provider, 10).associateBy { it.name }
+        assertEquals(setOf("First", "Third"), after.keys)
+        assertEquals(cached.getValue("First").itemId, after.getValue("First").itemId)
+        assertEquals(111L, after.getValue("First").createdAtEpochMs)
+        assertTrue(after.getValue("First").directUrl.endsWith("/rotated.ts"))
+    }
+
+    @Test
+    fun conditionalRefreshPreservesGenerationAndRejectsInvalidatedReceipt() = runBlocking {
+        val tag = "\"playlist-1\""
+        server.enqueue(playlistResponse(samplePlaylist()).setHeader("ETag", tag))
+        val provider = repository.addUrlProvider(M3uUrlInput("Fixture", server.url("/playlist.m3u").toString()))
+        assertEquals(null, server.takeRequest().getHeader("If-None-Match"))
+        val revision = generation.idleRevision()
+        val epg = database.epgDao()
+        val source = requireNotNull(epg.getEnabledSource(provider)).copy(etag = "\"guide-1\"", lastSuccessAtEpochMs = 123L)
+        epg.upsertSource(source)
+
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL(
+            "CREATE TRIGGER reject_staging BEFORE INSERT ON m3u_import_items " +
+                "BEGIN SELECT RAISE(ABORT, '304 must bypass staging'); END",
+        )
+        try {
+            server.enqueue(MockResponse().setResponseCode(304))
+            assertTrue(repository.refresh(provider).changedSections.isEmpty())
+        } finally {
+            sql.execSQL("DROP TRIGGER reject_staging")
+        }
+        assertEquals(tag, server.takeRequest().getHeader("If-None-Match"))
+        assertEquals(revision, generation.idleRevision())
+        assertEquals(source, epg.getEnabledSource(provider))
+
+        generation.invalidate()
+        server.enqueue(playlistResponse(samplePlaylist()).setHeader("ETag", tag))
+        assertTrue(repository.refresh(provider).changedSections.isEmpty())
+        assertEquals(null, server.takeRequest().getHeader("If-None-Match"))
+        assertEquals(source, epg.getEnabledSource(provider))
     }
 
     private fun samplePlaylist(

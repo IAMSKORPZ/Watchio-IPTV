@@ -12,14 +12,18 @@ object PlayerReliability {
         return durationMs?.takeIf { it != C.TIME_UNSET && it >= 0L }?.let { target.coerceAtMost(it) } ?: target
     }
 
-    fun shouldAutoRetry(error: PlaybackException): Boolean = when (error.errorCode) {
+    fun shouldAutoRetry(error: PlaybackException): Boolean =
+        shouldAutoRetry(error.errorCode, error.toPlaybackFailure().responseCode)
+
+    internal fun shouldAutoRetry(errorCode: Int, responseCode: Int?): Boolean = when (errorCode) {
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            responseCode == 408 || responseCode == 429 || (responseCode != null && responseCode in 500..599)
+        PlaybackException.ERROR_CODE_TIMEOUT,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
-        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> true
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> true
         else -> false
     }
-
     fun userMessage(error: PlaybackException): String = when (error.errorCode) {
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Unable to connect to stream."

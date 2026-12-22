@@ -61,6 +61,20 @@ class M3uParserTest {
     }
 
     @Test
+    fun liveChannelNamesDoNotClassifyAsOnDemandContent() = runBlocking {
+        val items = parse(
+            """
+            #EXTM3U
+            #EXTINF:-1, Sky Movies
+            http://example.invalid/live/1.ts
+            #EXTINF:-1, Series Channel
+            http://example.invalid/live/2.ts
+            """.trimIndent(),
+        )
+        assertEquals(listOf(ContentType.Live, ContentType.Live), items.map { it.contentType })
+    }
+
+    @Test
     fun detectsSeriesPatternsAndToleratesMalformedValues() = runBlocking {
         val items = parse(
             """
@@ -98,6 +112,32 @@ class M3uParserTest {
         assertTrue(getPhp.contains("username=***"))
         assertTrue(getPhp.contains("password=***"))
         assertTrue(token.contains("token=***"))
+    }
+
+    @Test fun quotedCommasAndMalformedRecordsDoNotConsumeFollowingEntries() = runBlocking {
+        val items = parse(
+            """
+            #EXTM3U
+            #EXTINF:-1 group-title="News, Europe" tvg-logo="https://example.invalid/logo,a.png",Café, Live
+            https://example.invalid/live/1
+            #EXTINF:-1,
+            /
+            #EXTINF:-1,Next
+            https://example.invalid/live/2
+            """.trimIndent(),
+        )
+        assertEquals(listOf("Café, Live", "Next"), items.map { it.name })
+        assertEquals("News, Europe", items.first().groupTitle)
+        assertEquals("https://example.invalid/logo,a.png", items.first().tvgLogo)
+        assertEquals(listOf(0, 1), items.map { it.playlistOrder })
+    }
+
+    @Test fun detectsUtf16BomAndKeepsUnicode() = runBlocking {
+        val raw = "#EXTM3U\n#EXTINF:-1,Älg 東京\nhttps://example.invalid/live/1\n"
+        val data = byteArrayOf(0xff.toByte(), 0xfe.toByte()) + raw.toByteArray(Charsets.UTF_16LE)
+        var name: String? = null
+        assertEquals(1, parser.parse(data.inputStream()) { name = it.name })
+        assertEquals("Älg 東京", name)
     }
 
     private suspend fun parse(value: String) = mutableListOf<com.iamskorpz.watchioiptv.data.m3u.ParsedM3uItem>().also { items ->

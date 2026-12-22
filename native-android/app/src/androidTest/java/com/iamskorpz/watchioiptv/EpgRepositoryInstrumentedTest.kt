@@ -13,10 +13,14 @@ import com.iamskorpz.watchioiptv.core.security.ProviderCredentialStore
 import com.iamskorpz.watchioiptv.core.security.SecretStore
 import com.iamskorpz.watchioiptv.core.util.WatchioClock
 import com.iamskorpz.watchioiptv.data.epg.EpgRepository
+import com.iamskorpz.watchioiptv.data.epg.EpgRefreshCoordinator
 import com.iamskorpz.watchioiptv.domain.model.ProviderType
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -43,6 +47,7 @@ class EpgRepositoryInstrumentedTest {
     private lateinit var server: MockWebServer
     private lateinit var repository: EpgRepository
     private lateinit var secrets: InMemorySecretStore
+    private var now = 1_767_225_600_000L
 
     @Before
     fun setup() = runBlocking {
@@ -57,7 +62,7 @@ class EpgRepositoryInstrumentedTest {
             database = database,
             okHttpClient = com.iamskorpz.watchioiptv.core.network.NetworkModule().okHttpClient,
             credentialStore = ProviderCredentialStore(secrets),
-            clock = object : WatchioClock { override fun nowEpochMs(): Long = 1_767_225_600_000L },
+            clock = object : WatchioClock { override fun nowEpochMs(): Long = now },
         )
         database.providerDao().upsert(ProviderEntity("p1", "Provider", ProviderType.M3uUrl.persisted, server.url("/guide.xml").toString(), 1, 1, null, true))
         database.providerDao().upsert(ProviderEntity("xt", "Xtream", ProviderType.Xtream.persisted, server.url("/").toString().trimEnd('/'), 1, 1, null, true))
@@ -102,9 +107,45 @@ class EpgRepositoryInstrumentedTest {
         server.enqueue(MockResponse().setResponseCode(500))
         assertTrue(runCatching { repository.refresh("p1") }.isFailure)
         assertEquals(2, database.epgDao().programmeCount("p1"))
-        server.enqueue(MockResponse().setResponseCode(304))
-        val notModified = repository.refresh("p1")
-        assertEquals(2, notModified.programmeCount)
+        repeat(2) {
+            now += 60_000L
+            server.enqueue(MockResponse().setResponseCode(304))
+            val notModified = repository.refresh("p1")
+            assertEquals(2, notModified.programmeCount)
+            assertEquals(now, database.epgDao().latestSuccess("p1"))
+        }
+    }
+
+    @Test
+    fun coalescedEpgRefreshCannotPublishAgainstReplacedSource() = runBlocking {
+        repository.upsertCustomSource("p1", server.url("/old.xml").toString())
+        val coordinator = EpgRefreshCoordinator(database, repository)
+        server.enqueue(xmlResponse(xml()).setBodyDelay(2, TimeUnit.SECONDS))
+        val first = async(start = CoroutineStart.UNDISPATCHED) { runCatching { coordinator.refreshProvider("p1") } }
+        assertEquals("/old.xml", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+        val joined = async(start = CoroutineStart.UNDISPATCHED) { runCatching { coordinator.refreshProvider("p1") } }
+        repository.upsertCustomSource("p1", server.url("/new.xml").toString())
+        assertTrue(first.await().isFailure)
+        assertTrue(joined.await().isFailure)
+        assertEquals(1, server.requestCount)
+        assertEquals(0, database.epgDao().programmeCount("p1"))
+        assertEquals(server.url("/new.xml").toString(), database.epgDao().getEnabledSource("p1")?.url)
+
+        server.enqueue(xmlResponse(xml()))
+        assertEquals(2, coordinator.refreshProvider("p1").programmeCount)
+        assertEquals("/new.xml", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+    }
+
+    @Test
+    fun rejectsUnsafeTruncatedAndOversizedXml() = runBlocking {
+        val unsafe = """<!DOCTYPE tv [<!ENTITY read SYSTEM "file:///invalid">]><tv><channel id="x"><display-name>&read;</display-name></channel></tv>"""
+        val truncated = """<tv><channel id="x"><display-name>Start</display-name>"""
+        for (document in listOf(unsafe, truncated)) {
+            val parser = com.iamskorpz.watchioiptv.data.epg.XmlTvParser()
+            assertTrue(runCatching { parser.parse(document.byteInputStream(), {}, {}) }.isFailure)
+        }
+        val bounded = com.iamskorpz.watchioiptv.data.epg.XmlTvParser(128)
+        assertTrue(runCatching { bounded.parse(xml().byteInputStream(), {}, {}) }.isFailure)
     }
 
     @Test

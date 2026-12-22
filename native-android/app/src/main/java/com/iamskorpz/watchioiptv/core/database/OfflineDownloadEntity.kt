@@ -62,6 +62,9 @@ interface OfflineDownloadDao {
     @Query("SELECT * FROM offline_downloads WHERE providerId = :providerId AND contentId = :contentId ORDER BY createdAtEpochMs DESC LIMIT 1")
     suspend fun findByContent(providerId: String, contentId: String): OfflineDownloadEntity?
 
+    @Query("SELECT * FROM offline_downloads WHERE providerId = :providerId AND contentId = :contentId AND contentType = :contentType AND showId IS :showId LIMIT 1")
+    suspend fun findByIdentity(providerId: String, contentId: String, contentType: String, showId: String?): OfflineDownloadEntity?
+
     @Query("SELECT * FROM offline_downloads WHERE providerId = :providerId AND showId = :showId AND seasonNumber = :seasonNumber ORDER BY episodeNumber ASC")
     suspend fun getSeason(providerId: String, showId: String, seasonNumber: Int): List<OfflineDownloadEntity>
 

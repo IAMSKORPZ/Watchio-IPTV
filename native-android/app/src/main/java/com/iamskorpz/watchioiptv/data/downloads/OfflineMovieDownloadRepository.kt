@@ -50,9 +50,10 @@ class OfflineMovieDownloadRepository(
 ) : OfflineDownloadsRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val enqueueMutex = Mutex()
+    private val progressMutex = Mutex()
     override val downloads: Flow<List<OfflineDownloadEntity>> = dao.observeAll()
 
-    val downloadManager = DownloadManager(
+    val downloadManager: DownloadManager = DownloadManager(
         context,
         mediaStore.databaseProvider,
         mediaStore.cache,
@@ -60,7 +61,12 @@ class OfflineMovieDownloadRepository(
         Executors.newFixedThreadPool(MAX_PARALLEL_DOWNLOADS),
     ).apply {
         maxParallelDownloads = MAX_PARALLEL_DOWNLOADS
+        minRetryCount = 2
         addListener(object : DownloadManager.Listener {
+            override fun onInitialized(downloadManager: DownloadManager) {
+                scope.launch { reconcile() }
+            }
+
             override fun onDownloadChanged(
                 downloadManager: DownloadManager,
                 download: Download,
@@ -71,21 +77,29 @@ class OfflineMovieDownloadRepository(
 
             override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
                 scope.launch {
-                    dao.findById(download.request.id)?.let { record ->
-                        listOf(record.localPosterPath, record.localBackdropPath, record.localThumbnailPath).forEach { path ->
-                            path?.let { runCatching { File(it).takeIf(File::isFile)?.delete() } }
+                    progressMutex.withLock {
+                        val record = dao.findById(download.request.id)
+                        if (record != null) {
+                            val directory = File(mediaStore.rootDirectory, "artwork")
+                            listOf("poster", "backdrop", "thumbnail").forEach { kind ->
+                                if (runCatching { UUID.fromString(record.downloadId).toString() == record.downloadId }.getOrDefault(false)) {
+                                    File(directory, "${record.downloadId}-$kind.img").delete()
+                                }
+                            }
                         }
+                        dao.delete(download.request.id)
                     }
-                    dao.delete(download.request.id)
                 }
             }
         })
     }
 
     init {
+        scope.launch { runCatching { mediaStore.pruneAbandonedArtwork(System.currentTimeMillis()) } }
         scope.launch {
             while (isActive) {
-                downloadManager.currentDownloads.forEach { download ->
+                val active = withContext(Dispatchers.Main.immediate) { downloadManager.currentDownloads }
+                active.forEach { download ->
                     if (download.state == Download.STATE_DOWNLOADING) persistProgress(download, null)
                 }
                 delay(PROGRESS_POLL_INTERVAL_MS)
@@ -99,17 +113,17 @@ class OfflineMovieDownloadRepository(
         if (eligibility is DownloadEligibility.Denied) return@withLock EnqueueResult.Denied(eligibility.reason)
         eligibility as DownloadEligibility.Allowed
 
+        if (candidate.providerId.isNullOrBlank() || candidate.contentId.isBlank()) {
+            return@withLock EnqueueResult.Denied(DownloadDenialReason.SourceUnavailable)
+        }
+        dao.findByIdentity(candidate.providerId, candidate.contentId, candidate.contentType, candidate.showId)?.let {
+            return@withLock EnqueueResult.AlreadyExists(it.downloadId)
+        }
+
         val stat = StatFs(mediaStore.rootDirectory.absolutePath)
         if (!OfflineStoragePolicy.hasCapacity(stat.totalBytes, stat.availableBytes, candidate.expectedContentLength)) {
             return@withLock EnqueueResult.Denied(DownloadDenialReason.InsufficientStorage)
         }
-        if (candidate.providerId.isNullOrBlank() || candidate.contentId.isBlank()) {
-            return@withLock EnqueueResult.Denied(DownloadDenialReason.SourceUnavailable)
-        }
-        dao.findByContent(candidate.providerId, candidate.contentId)?.let {
-            return@withLock EnqueueResult.AlreadyExists(it.downloadId)
-        }
-
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         dao.upsert(
@@ -159,7 +173,7 @@ class OfflineMovieDownloadRepository(
 
     override suspend fun backfillMetadata(candidate: OfflineMovieDownloadCandidate) = withContext(Dispatchers.IO) {
         val providerId = candidate.providerId ?: return@withContext
-        val record = dao.findByContent(providerId, candidate.contentId) ?: return@withContext
+        val record = dao.findByIdentity(providerId, candidate.contentId, candidate.contentType, candidate.showId) ?: return@withContext
         dao.updateOfflineMetadata(
             downloadId = record.downloadId,
             title = candidate.title,
@@ -196,9 +210,15 @@ class OfflineMovieDownloadRepository(
         scope.launch {
             val failed = runCatching { downloadManager.downloadIndex.getDownload(downloadId) }.getOrNull()
                 ?: return@launch
-            downloadManager.setStopReason(downloadId, Download.STOP_REASON_NONE)
-            downloadManager.addDownload(failed.request)
-            downloadManager.resumeDownloads()
+            if (failed.state != Download.STATE_FAILED) return@launch
+            mediaStore.resetInvalidPartial(downloadId)
+            withContext(Dispatchers.Main.immediate) {
+                val latest = downloadManager.downloadIndex.getDownload(downloadId)
+                if (latest?.state != Download.STATE_FAILED || latest.updateTimeMs != failed.updateTimeMs) return@withContext
+                downloadManager.setStopReason(downloadId, Download.STOP_REASON_NONE)
+                downloadManager.addDownload(failed.request)
+                downloadManager.resumeDownloads()
+            }
         }
     }
 
@@ -214,7 +234,9 @@ class OfflineMovieDownloadRepository(
         withContext(Dispatchers.IO) {
             val record = dao.findById(downloadId) ?: return@withContext null
             val download = runCatching { downloadManager.downloadIndex.getDownload(downloadId) }.getOrNull()
-            if (download?.state != Download.STATE_COMPLETED || record.state != OfflineDownloadState.Completed.name) {
+            if (download?.state != Download.STATE_COMPLETED || record.state != OfflineDownloadState.Completed.name ||
+                !mediaStore.hasPublishedMedia(downloadId, download.contentLength)
+            ) {
                 return@withContext null
             }
             PlaybackMedia(
@@ -233,49 +255,70 @@ class OfflineMovieDownloadRepository(
             .filter { it.state == OfflineDownloadState.Completed.name }
             .any { record ->
                 runCatching { downloadManager.downloadIndex.getDownload(record.downloadId) }
-                    .getOrNull()?.state == Download.STATE_COMPLETED
+                    .getOrNull()?.let { it.state == Download.STATE_COMPLETED && mediaStore.hasPublishedMedia(record.downloadId, it.contentLength) } == true
             }
     }
 
     override suspend fun reconcile() = withContext(Dispatchers.IO) {
-        val indexed = mutableMapOf<String, Download>()
-        downloadManager.downloadIndex.getDownloads().use { cursor ->
-            while (cursor.moveToNext()) indexed[cursor.download.request.id] = cursor.download
-        }
-        dao.getAll().forEach { record ->
-            val download = indexed[record.downloadId]
-            if (download == null) {
-                dao.updateProgress(
-                    downloadId = record.downloadId,
-                    state = OfflineDownloadState.Failed.name,
-                    bytesDownloaded = record.bytesDownloaded,
-                    contentLength = record.contentLength,
-                    percentDownloaded = record.percentDownloaded,
-                    failureReason = OfflineDownloadFailure.SourceUnavailable.name,
-                    updatedAtEpochMs = System.currentTimeMillis(),
-                    completedAtEpochMs = null,
-                )
-            } else {
-                persistProgress(download, null)
+        if (!withContext(Dispatchers.Main.immediate) { downloadManager.isInitialized }) return@withContext
+        enqueueMutex.withLock {
+            val shouldResume = withContext(Dispatchers.Main.immediate) {
+                downloadManager.downloadsPaused && downloadManager.currentDownloads.any { it.state == Download.STATE_QUEUED }
+            }
+            if (shouldResume) {
+                try {
+                    WatchioDownloadService.resumeQueued(context)
+                } catch (_: IllegalStateException) {
+                    // The foreground Downloads screen can resume the queue later.
+                }
+            }
+            dao.getAll().forEach { record ->
+                val download = downloadManager.downloadIndex.getDownload(record.downloadId)
+                if (download != null) {
+                    persistProgress(download, null)
+                } else if (record.state == OfflineDownloadState.Queued.name) {
+                    // Room may have committed before the service accepted the request.
+                    try {
+                        WatchioDownloadService.add(context, request(record.downloadId, record.mimeType))
+                    } catch (_: IllegalStateException) {
+                        // A foreground UI reconciliation can submit it again if Android blocks startup.
+                    }
+                }
             }
         }
     }
-
-    private suspend fun persistProgress(download: Download, exception: Exception?) {
-        val existing = dao.findById(download.request.id) ?: return
-        val state = download.toOfflineState()
-        val failure = exception?.toSafeFailure()
+    private suspend fun persistProgress(observed: Download, exception: Exception?) = progressMutex.withLock {
+        val id = observed.request.id
+        val active = withContext(Dispatchers.Main.immediate) {
+            downloadManager.currentDownloads.firstOrNull { it.request.id == id }
+        }
+        val download = active ?: downloadManager.downloadIndex.getDownload(id) ?: return@withLock
+        val existing = dao.findById(id) ?: return@withLock
+        val invalidCache = download.state == Download.STATE_COMPLETED &&
+            !mediaStore.hasPublishedMedia(id, download.contentLength)
+        val state = if (invalidCache) OfflineDownloadState.Failed else download.toOfflineState()
+        val failure = when {
+            invalidCache -> OfflineDownloadFailure.SourceUnavailable.name
+            state != OfflineDownloadState.Failed -> null
+            observed.updateTimeMs == download.updateTimeMs && exception != null -> exception.toSafeFailure().name
+            else -> existing.failureReason
+        }
+        val bytes = download.bytesDownloaded
+        val length = download.contentLength
+        val percent = download.percentDownloaded.takeIf { it >= 0f } ?: existing.percentDownloaded
+        if (existing.state == state.name && existing.bytesDownloaded == bytes && existing.contentLength == length &&
+            existing.percentDownloaded == percent && existing.failureReason == failure
+        ) return@withLock
+        val now = System.currentTimeMillis()
         dao.updateProgress(
-            downloadId = download.request.id,
+            downloadId = id,
             state = state.name,
-            bytesDownloaded = download.bytesDownloaded,
-            contentLength = download.contentLength,
-            percentDownloaded = download.percentDownloaded.takeIf { it >= 0f } ?: existing.percentDownloaded,
-            failureReason = failure?.name,
-            updatedAtEpochMs = System.currentTimeMillis(),
-            completedAtEpochMs = if (state == OfflineDownloadState.Completed) {
-                existing.completedAtEpochMs ?: System.currentTimeMillis()
-            } else null,
+            bytesDownloaded = bytes,
+            contentLength = length,
+            percentDownloaded = percent,
+            failureReason = failure,
+            updatedAtEpochMs = now,
+            completedAtEpochMs = if (state == OfflineDownloadState.Completed) existing.completedAtEpochMs ?: now else null,
         )
     }
 
@@ -285,34 +328,47 @@ class OfflineMovieDownloadRepository(
         artworkUrl: String,
         persistPath: suspend (String, String, Long) -> Unit,
     ) = withContext(Dispatchers.IO) {
+        if (!runCatching { UUID.fromString(downloadId).toString() == downloadId }.getOrDefault(false)) return@withContext
         val uri = runCatching { android.net.Uri.parse(artworkUrl) }.getOrNull() ?: return@withContext
         if (uri.scheme !in setOf("http", "https")) return@withContext
         val directory = File(mediaStore.rootDirectory, "artwork").apply { mkdirs() }
         val destination = File(directory, "$downloadId-$kind.img")
-        val temporary = File(directory, "$downloadId-$kind.tmp")
-        runCatching {
+        val temporary = runCatching { File.createTempFile("$downloadId-$kind-", ".tmp", directory) }
+            .getOrNull() ?: return@withContext
+        try {
             val connection = URL(artworkUrl).openConnection() as HttpURLConnection
             connection.connectTimeout = 10_000
             connection.readTimeout = 15_000
             connection.instanceFollowRedirects = true
-            connection.inputStream.use { input ->
-                temporary.outputStream().use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        total += count
-                        require(total <= MAX_ARTWORK_BYTES) { "Artwork is too large." }
-                        output.write(buffer, 0, count)
+            try {
+                connection.inputStream.use { input ->
+                    temporary.outputStream().use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            require(total <= MAX_ARTWORK_BYTES) { "Artwork is too large." }
+                            output.write(buffer, 0, count)
+                        }
                     }
                 }
+            } finally {
+                connection.disconnect()
             }
-            check(temporary.renameTo(destination)) { "Artwork could not be stored." }
-            persistPath(downloadId, destination.absolutePath, System.currentTimeMillis())
-        }.onFailure {
+            progressMutex.withLock {
+                if (dao.findById(downloadId) != null) {
+                    check(temporary.renameTo(destination)) { "Artwork could not be stored." }
+                    persistPath(downloadId, destination.absolutePath, System.currentTimeMillis())
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Artwork is optional.
+        } finally {
             temporary.delete()
-            destination.delete()
         }
     }
 

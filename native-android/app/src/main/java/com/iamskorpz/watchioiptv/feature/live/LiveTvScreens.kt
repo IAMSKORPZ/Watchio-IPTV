@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -363,27 +364,39 @@ private fun LiveChannelSearchOverlay(
     val colors = LocalWatchioColors.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BackHandler(onBack = onDismiss)
-        Box(
+        BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.48f))
+                .imePadding()
                 .testTag("live-search-overlay"),
             contentAlignment = Alignment.BottomCenter,
         ) {
+            val compact = maxWidth < 900.dp
             WatchioCard(
                 modifier = Modifier
-                    .fillMaxWidth(0.72f)
-                    .fillMaxHeight(0.82f)
+                    .fillMaxWidth(if (compact) 0.96f else 0.72f)
+                    .fillMaxHeight(if (compact) 0.98f else 0.82f)
                     .testTag("live-search-panel"),
                 surfaceRole = WatchioSurfaceRole.Panel,
                 accent = colors.liveTvAccent,
                 minWidth = 0.dp,
                 minHeight = 0.dp,
             ) {
-                Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(
+                    Modifier.fillMaxSize().padding(if (compact) 8.dp else 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 12.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().height(if (compact) 36.dp else 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         Text("Search channels", color = colors.textPrimary, fontWeight = FontWeight.Bold)
-                        TextButton(onClick = onDismiss, modifier = Modifier.testTag("live-search-close")) { Text("Close") }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.height(if (compact) 36.dp else 48.dp).testTag("live-search-close"),
+                        ) { Text("Close") }
                     }
                     WatchioSearchTextField(
                         value = query,
@@ -392,8 +405,15 @@ private fun LiveChannelSearchOverlay(
                         testTag = "live-search-field",
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onSearch("") }, modifier = Modifier.testTag("live-search-clear")) { Text("Clear") }
+                    Row(
+                        modifier = Modifier.height(if (compact) 36.dp else 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = { onSearch("") },
+                            modifier = Modifier.height(if (compact) 36.dp else 48.dp).testTag("live-search-clear"),
+                        ) { Text("Clear") }
                         Text(
                             text = if (query.isBlank()) "Type to search channels" else "${results.size} results",
                             color = colors.textSecondary,

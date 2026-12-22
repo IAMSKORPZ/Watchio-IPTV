@@ -314,7 +314,8 @@ class LiveTvViewModel(
     }
 
     fun selectChannelById(channelId: String) {
-        viewModelScope.launch {
+        playbackJob?.cancel()
+        playbackJob = viewModelScope.launch {
             val providerId = liveTvRepository.selectedProviderId() ?: return@launch
             val allCategory = mutableUi.value.categories.firstOrNull { it.id == "all" }
                 ?: LiveTvCategory("all", "ALL CHANNELS", LiveTvCategoryKind.All)
@@ -336,7 +337,6 @@ class LiveTvViewModel(
                 errorMessage = null,
                 nowNext = (mutableUi.value.channelProgrammes[channel.id] ?: LiveTvNowNext(null, null, 0f)).takeIf { it.hasAny } ?: mutableUi.value.nowNext,
             )
-            updateNowNext(channel)
             val playback = liveTvRepository.playback(channel)
             playerManager.load(
                 PlaybackMedia(

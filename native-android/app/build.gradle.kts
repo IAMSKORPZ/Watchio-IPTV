@@ -36,6 +36,7 @@ fun verifySigningIdentity(identity: WatchioSigningIdentity, values: Map<String, 
 }
 
 android {
+    packaging.resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
     namespace = "com.iamskorpz.watchioiptv"
     compileSdk = 36
 
@@ -49,7 +50,7 @@ android {
             .also { value -> require(value > 0) { "WATCHIO_VERSION_CODE must be a positive integer" } }
         versionName = providers.environmentVariable("WATCHIO_VERSION_NAME")
             .getOrElse("0.1.7")
-            .also { value -> require(Regex("^[0-9]+\\.[0-9]+\\.[0-9]+$").matches(value)) { "WATCHIO_VERSION_NAME must use X.Y.Z" } }
+            .also { value -> require(Regex("^[0-9]+\\.[0-9]+\\.[0-9]+(?:-dev\\.[0-9]+)?$").matches(value)) { "WATCHIO_VERSION_NAME must use X.Y.Z or X.Y.Z-dev.N" } }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val tmdbApiKey = providers.gradleProperty("WATCHIO_TMDB_API_KEY")
             .orElse(providers.environmentVariable("WATCHIO_TMDB_API_KEY"))
@@ -242,6 +243,7 @@ ksp {
 }
 
 dependencies {
+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.compose.bom))

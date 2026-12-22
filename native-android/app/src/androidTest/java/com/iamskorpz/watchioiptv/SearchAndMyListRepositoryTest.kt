@@ -1,7 +1,10 @@
 package com.iamskorpz.watchioiptv
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.iamskorpz.watchioiptv.core.database.EpisodeEntity
@@ -16,6 +19,10 @@ import com.iamskorpz.watchioiptv.data.RoomHistoryRepository
 import com.iamskorpz.watchioiptv.data.library.MyListRepository
 import com.iamskorpz.watchioiptv.data.library.SearchRepository
 import com.iamskorpz.watchioiptv.data.library.SearchScope
+import com.iamskorpz.watchioiptv.data.library.SearchBackendMode
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
+import com.iamskorpz.watchioiptv.data.library.SearchCatalogueDelta
+import com.iamskorpz.watchioiptv.data.library.SearchIndex
 import com.iamskorpz.watchioiptv.data.library.SearchHistoryStore
 import com.iamskorpz.watchioiptv.domain.model.ContentType
 import com.iamskorpz.watchioiptv.domain.model.InputMode
@@ -23,9 +30,14 @@ import com.iamskorpz.watchioiptv.domain.model.StreamFormat
 import com.iamskorpz.watchioiptv.domain.repository.FavoriteItem
 import com.iamskorpz.watchioiptv.domain.repository.HistoryItem
 import com.iamskorpz.watchioiptv.domain.repository.SettingsRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -72,6 +84,165 @@ class SearchAndMyListRepositoryTest {
         assertEquals(1, liveOnly.live.size)
         assertTrue(liveOnly.movies.isEmpty())
         assertTrue(liveOnly.series.isEmpty())
+    }
+
+    @Test fun sidecarPagesFilterBeforeLimitsAndRejectStaleContinuation() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        seedProvider("provider-b")
+        database.vodDao().upsertAll((0..16).map { movie(provider.value, "m$it", "Alpha Item ${it.toString().padStart(2, '0')}") })
+        database.vodDao().upsertAll(listOf(movie("provider-b", "m2", "Alpha Other Provider")))
+        val context = isolatedSearchContext()
+        val generation = SearchCatalogGeneration()
+        val repository = SearchRepository(
+            database, settings, indexContext = context, mode = SearchBackendMode.Indexed, generation = generation,
+            eligible = { _, _, id -> id != "m0" && id != "m1" },
+        )
+        val first = repository.indexedPage(provider, "alpha", SearchScope.Movies, 5)
+        assertEquals((2..6).map { "m$it" }, first.phase.results.movies.map { it.contentId })
+        val second = repository.indexedPage(provider, "alpha", SearchScope.Movies, 5, first.next!!)
+        assertEquals((7..11).map { "m$it" }, second.phase.results.movies.map { it.contentId })
+
+        generation.mutate {
+            database.vodDao().upsertAll(listOf(movie(provider.value, "m2", "Renamed Feature")))
+        }
+        assertTrue(runCatching { repository.indexedPage(provider, "alpha", SearchScope.Movies, 5, first.next) }.isFailure)
+        assertEquals(listOf("m2"), repository.search(provider, "renamed", SearchScope.Movies).movies.map { it.contentId })
+        assertEquals(listOf("m2"), repository.search(ProviderId("provider-b"), "alpha", SearchScope.Movies).movies.map { it.contentId })
+    }
+
+    @Test fun indexedAndShadowPreserveLegacyResultsAcrossSearchTiers() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        database.liveStreamDao().upsertAll(listOf(live(provider.value, "l1", "Café Horizon")))
+        database.vodDao().upsertAll(listOf(movie(provider.value, "m1", "Moonlight Archive"), movie(provider.value, "m2", "Solar News")))
+        database.seriesDao().upsertAll(listOf(series(provider.value, "s1", "Café Horizon")))
+        val legacy = SearchRepository(database, settings)
+        for (mode in listOf(SearchBackendMode.Indexed, SearchBackendMode.Shadow)) {
+            val repository = SearchRepository(database, settings, indexContext = isolatedSearchContext(), mode = mode)
+            for (query in listOf("cafe horizon", "light archive", "solra news", "missing programme", "")) {
+                assertEquals(query, legacy.search(provider, query, SearchScope.Global), repository.search(provider, query, SearchScope.Global))
+            }
+        }
+    }
+
+    @Test fun sidecarSearchWaitsForInFlightMutationAndReadsTheNewGeneration() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        database.vodDao().upsertAll(listOf(movie(provider.value, "old", "Orbital News")))
+        val generation = SearchCatalogGeneration()
+        val repository = SearchRepository(
+            database, settings, indexContext = isolatedSearchContext(), mode = SearchBackendMode.Indexed,
+            generation = generation,
+        )
+        assertEquals(listOf("old"), repository.indexedPage(provider, "orbital news", SearchScope.Movies, 5)
+            .phase.results.movies.map { it.contentId })
+
+        val finishWrite = CompletableDeferred<Unit>()
+        val writer = async(start = CoroutineStart.UNDISPATCHED) {
+            generation.mutate {
+                finishWrite.await()
+                database.vodDao().upsertAll(listOf(
+                    movie(provider.value, "old", "Renamed Feature"),
+                    movie(provider.value, "new", "Orbital News"),
+                ))
+            }
+        }
+        val search = async(start = CoroutineStart.UNDISPATCHED) {
+            repository.indexedPage(provider, "orbit0l news", SearchScope.Movies, 5)
+        }
+        try {
+            assertTrue(!search.isCompleted)
+        } finally {
+            finishWrite.complete(Unit)
+        }
+        writer.await()
+        assertEquals(listOf("new"), search.await().phase.results.movies.map { it.contentId })
+    }
+
+    @Test fun corruptSidecarFallsBackThenRebuildsWithoutLosingCanonicalRows() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        database.liveStreamDao().upsertAll(listOf(live(provider.value, "local", "Local TV")))
+        val context = isolatedSearchContext()
+        File(context.noBackupFilesDir, SearchIndex.FILE_NAME).writeText("broken index")
+        val repository = SearchRepository(database, settings, indexContext = context, mode = SearchBackendMode.Indexed)
+        repeat(2) {
+            assertEquals(listOf("local"), repository.search(provider, "local", SearchScope.Live).live.map { it.contentId })
+        }
+        assertEquals(listOf("local"), repository.indexedPage(provider, "local", SearchScope.Live, 5).phase.results.live.map { it.contentId })
+    }
+
+    @Test fun compactOverlaySurvivesReopenAndHydratesCanonicalRows() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        val context = isolatedSearchContext()
+        val generation = SearchCatalogGeneration()
+        fun repo(clock: SearchCatalogGeneration) = SearchRepository(
+            database, settings, indexContext = context, mode = SearchBackendMode.Indexed, generation = clock,
+        )
+        val repository = repo(generation)
+        database.seriesDao().upsertAll(listOf(
+            series(provider.value, "updated", "Moonlight Feature"),
+            series(provider.value, "deleted", "Moonlight Stories"),
+        ))
+        assertEquals(listOf("updated", "deleted"),
+            repository.search(provider, "moonlight", SearchScope.Series).series.map { it.contentId })
+        val delta = SearchCatalogueDelta(provider, ContentType.Series, setOf("updated", "deleted", "inserted"))
+        generation.mutate(delta) {
+            database.withTransaction {
+                database.seriesDao().deleteByIds(provider.value, listOf("deleted"))
+                database.seriesDao().upsertAll(listOf(
+                    series(provider.value, "updated", "Moonlight Renamed"),
+                    series(provider.value, "inserted", "Moonlight Added"),
+                ))
+            }
+        }
+        val expected = listOf("Moonlight Added", "Moonlight Renamed")
+        assertEquals(expected, repository.search(provider, "light", SearchScope.Series).series.map { it.title })
+        val marker = File(context.noBackupFilesDir, SearchIndex.FILE_NAME)
+        assertEquals(1, overlayCount(marker))
+        File(context.noBackupFilesDir, "${SearchIndex.FILE_NAME}.building").writeText("interrupted build")
+        val fresh = repo(SearchCatalogGeneration())
+        assertEquals(expected, fresh.search(provider, "light", SearchScope.Series).series.map { it.title })
+        assertEquals(1, overlayCount(marker))
+        assertTrue(!File(context.noBackupFilesDir, "${SearchIndex.FILE_NAME}.building").exists())
+        database.providerDao().deleteProviderAndCatalog(provider.value)
+        assertTrue(fresh.search(provider, "light", SearchScope.Series).series.isEmpty())
+        assertTrue(!marker.exists())
+    }
+
+    @Test fun corruptedPostingBlockFallsBackThenRebuilds() = runBlocking {
+        val provider = ProviderId("provider-a")
+        seedProvider(provider.value)
+        database.vodDao().upsertAll(listOf(movie(provider.value, "local", "Moonlight Archive")))
+        val context = isolatedSearchContext()
+        val repository = SearchRepository(database, settings, indexContext = context, mode = SearchBackendMode.Indexed)
+        val file = File(context.noBackupFilesDir, SearchIndex.FILE_NAME)
+        val first = repository.indexedPage(provider, "light", SearchScope.Movies, 5).phase.results
+        SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE chunk SET bytes=x'0000' WHERE part=0")
+        }
+        assertEquals(first, repository.search(provider, "light", SearchScope.Movies))
+        assertTrue(!file.exists())
+        assertEquals(first, repository.indexedPage(provider, "light", SearchScope.Movies, 5).phase.results)
+        assertTrue(file.isFile)
+    }
+
+    private fun overlayCount(file: File): Int =
+        SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT count(*) FROM block WHERE overlay=1", null).use { rows ->
+                check(rows.moveToFirst())
+                rows.getInt(0)
+            }
+        }
+
+    private fun isolatedSearchContext(): Context {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val directory = File(context.cacheDir, "search-test-${UUID.randomUUID()}").apply { mkdirs() }
+        return object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir(): File = directory
+        }
     }
 
     @Test fun providerSwitchInvalidatesSearchScopeAndNeverLeaksOtherProvider() = runBlocking {

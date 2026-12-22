@@ -22,6 +22,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -68,6 +69,8 @@ class OfflineDownloadsEndToEndInstrumentedTest {
         val duplicate = repository.enqueue(candidate())
         assertEquals(EnqueueResult.AlreadyExists(completed.downloadId), duplicate)
         assertTrue(repository.mediaStore.cache.cacheSpace >= FIXTURE_BYTES)
+        assertTrue(repository.mediaStore.hasPublishedMedia(completed.downloadId, FIXTURE_BYTES))
+        assertFalse(repository.mediaStore.hasPublishedMedia(completed.downloadId, FIXTURE_BYTES + 1))
     }
 
     @Test

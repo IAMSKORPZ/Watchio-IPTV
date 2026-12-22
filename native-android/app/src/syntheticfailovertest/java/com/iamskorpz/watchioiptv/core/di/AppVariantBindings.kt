@@ -15,6 +15,8 @@ import com.iamskorpz.watchioiptv.syntheticfailovertest.SyntheticPlaybackFailover
 import okhttp3.OkHttpClient
 
 internal object AppVariantBindings {
+    const val searchExperimentsEnabled = false
+
     fun createPlaybackFailoverDiagnostics(): PlaybackFailoverDiagnostics = SyntheticPlaybackFailoverDiagnostics
 
     fun createEndpointConfigSource(context: Context, client: OkHttpClient): WatchioEndpointConfigSource =

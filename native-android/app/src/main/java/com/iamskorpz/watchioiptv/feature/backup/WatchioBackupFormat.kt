@@ -1,8 +1,9 @@
 package com.iamskorpz.watchioiptv.feature.backup
 
 import java.security.MessageDigest
+import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
-import java.util.Base64
+import kotlin.io.encoding.Base64
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -11,6 +12,10 @@ import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.bouncycastle.crypto.PBEParametersGenerator
+import org.bouncycastle.crypto.digests.SHA256Digest
+import org.bouncycastle.crypto.generators.PKCS5S2ParametersGenerator
+import org.bouncycastle.crypto.params.KeyParameter
 
 @Serializable
 data class WatchioBackupEnvelope(
@@ -82,10 +87,16 @@ data class BackupPreview(
     val excludedCategories: List<String>,
 )
 
-class WatchioBackupCrypto(
+class WatchioBackupCrypto internal constructor(
     private val json: Json = Json { encodeDefaults = true; ignoreUnknownKeys = true },
     private val random: SecureRandom = SecureRandom(),
+    private val keyFactory: () -> SecretKeyFactory,
 ) {
+    constructor(
+        json: Json = Json { encodeDefaults = true; ignoreUnknownKeys = true },
+        random: SecureRandom = SecureRandom(),
+    ) : this(json, random, { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256") })
+
     fun encrypt(payload: WatchioBackupPayload, password: CharArray): ByteArray {
         var plaintext: ByteArray? = null
         try {
@@ -146,13 +157,31 @@ class WatchioBackupCrypto(
     }
 
     private fun derive(password: CharArray, salt: ByteArray, iterations: Int): SecretKeySpec {
+        val factory = try {
+            keyFactory()
+        } catch (_: NoSuchAlgorithmException) {
+            // API 24–25 may lack this factory. Preserve the exact UTF-8 PBKDF2 format.
+            val bytes = PBEParametersGenerator.PKCS5PasswordToUTF8Bytes(password)
+            try {
+                val generator = PKCS5S2ParametersGenerator(SHA256Digest())
+                generator.init(bytes, salt, iterations)
+                val key = (generator.generateDerivedParameters(256) as KeyParameter).key
+                return try { SecretKeySpec(key, "AES") } finally { key.fill(0) }
+            } finally {
+                bytes.fill(0)
+            }
+        }
         val spec = PBEKeySpec(password, salt, iterations, 256)
-        return try { SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES") }
-        finally { spec.clearPassword() }
+        return try {
+            val key = factory.generateSecret(spec).encoded
+            try { SecretKeySpec(key, "AES") } finally { key.fill(0) }
+        } finally {
+            spec.clearPassword()
+        }
     }
 
-    private fun ByteArray.b64() = Base64.getEncoder().encodeToString(this)
-    private fun String.b64Decode(expected: Int? = null): ByteArray = runCatching { Base64.getDecoder().decode(this) }
+    private fun ByteArray.b64() = Base64.encode(this)
+    private fun String.b64Decode(expected: Int? = null): ByteArray = runCatching { Base64.decode(this) }
         .getOrElse { throw IllegalArgumentException("Invalid backup encoding.") }
         .also { if (expected != null) require(it.size == expected) { "Invalid backup encryption parameters." } }
     private fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this).joinToString("") { "%02x".format(it) }

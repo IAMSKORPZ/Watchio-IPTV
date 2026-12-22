@@ -2,6 +2,9 @@ package com.iamskorpz.watchioiptv
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -48,7 +51,10 @@ class GlobalSearchV2ComposeTest {
         setContent(SearchUiState(query = "bat", status = SearchStatus.Results, results = SearchResults(listOf(live), listOf(movie), listOf(series))), onResult = { activated = it })
         composeRule.onNodeWithTag("global-search-group-live").assertIsDisplayed()
         composeRule.onNodeWithTag("global-search-group-movies").assertIsDisplayed()
+        val results = composeRule.onNodeWithTag("global-search-results")
+        results.performScrollToNode(hasTestTag("global-search-group-series"))
         composeRule.onNodeWithTag("global-search-group-series").assertIsDisplayed()
+        results.performScrollToNode(hasText("Batman"))
         composeRule.onNodeWithText("Batman").performClick()
         composeRule.runOnIdle { assertEquals(movie, activated) }
     }

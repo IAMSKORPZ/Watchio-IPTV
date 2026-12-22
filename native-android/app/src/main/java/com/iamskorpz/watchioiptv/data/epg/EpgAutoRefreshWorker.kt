@@ -5,6 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.iamskorpz.watchioiptv.WatchioNativeApplication
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 
 class EpgAutoRefreshWorker(
     appContext: Context,
@@ -14,6 +15,8 @@ class EpgAutoRefreshWorker(
         val app = applicationContext as? WatchioNativeApplication ?: return Result.failure()
         val summary = try {
             app.container.epgRefreshCoordinator.refreshAllEnabledProviders()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: IOException) {
             return Result.retry()
         } catch (_: Throwable) {

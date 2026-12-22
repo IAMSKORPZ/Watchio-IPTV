@@ -104,8 +104,8 @@ object OfflineStoragePolicy {
     fun reserveBytes(totalBytes: Long): Long = maxOf(MINIMUM_RESERVE_BYTES, totalBytes / 20L)
 
     fun hasCapacity(totalBytes: Long, availableBytes: Long, expectedBytes: Long?): Boolean {
-        val required = (expectedBytes?.takeIf { it > 0L } ?: UNKNOWN_SIZE_ALLOWANCE_BYTES) + reserveBytes(totalBytes)
-        return availableBytes >= required
+        val expected = expectedBytes?.takeIf { it > 0L } ?: UNKNOWN_SIZE_ALLOWANCE_BYTES
+        return availableBytes >= 0 && availableBytes - reserveBytes(totalBytes) >= expected
     }
 }
 

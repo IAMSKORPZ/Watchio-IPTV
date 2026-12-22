@@ -5,6 +5,8 @@ import com.iamskorpz.watchioiptv.core.database.EpgImportChannelEntity
 import com.iamskorpz.watchioiptv.core.database.EpgImportProgrammeEntity
 import com.iamskorpz.watchioiptv.core.database.EpgSourceEntity
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
+import com.iamskorpz.watchioiptv.core.network.awaitProviderResponse
+import com.iamskorpz.watchioiptv.core.network.withProviderCancellation
 import com.iamskorpz.watchioiptv.core.security.ProviderCredentialStore
 import com.iamskorpz.watchioiptv.core.security.SensitiveUrlMasker
 import com.iamskorpz.watchioiptv.core.util.TextNormalizer
@@ -14,7 +16,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
 import java.util.zip.GZIPInputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +38,11 @@ class EpgRepository(
     private val parser: XmlTvParser = XmlTvParser(),
     private val batchSize: Int = 1_000,
 ) {
+    private data class PublishedGuide(val sourceId: String, val resolvedUrl: String, val successAt: Long)
+    private val publishedGuides = object : LinkedHashMap<String, PublishedGuide>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PublishedGuide>?): Boolean = size > 32
+    }
+
     private val _state = MutableStateFlow<EpgImportState>(EpgImportState.Idle)
     val state: StateFlow<EpgImportState> = _state.asStateFlow()
 
@@ -68,7 +77,9 @@ class EpgRepository(
         for (source in sources) {
             try {
                 return@withContext importSource(source)
-            } catch (throwable: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (throwable: Exception) {
                 lastFailure = throwable
             }
         }
@@ -127,11 +138,28 @@ class EpgRepository(
         _state.value = EpgImportState.Importing(EpgImportStage.ResolvingSource)
         val resolvedUrl = resolveUrl(source)
         val requestBuilder = Request.Builder().url(resolvedUrl)
-        source.etag?.let { requestBuilder.header("If-None-Match", it) }
-        source.lastModified?.let { requestBuilder.header("If-Modified-Since", it) }
+        val published = synchronized(publishedGuides) { publishedGuides[source.providerId] }
+        val canValidate = published != null && published.sourceId == source.sourceId &&
+            published.resolvedUrl == resolvedUrl && published.successAt == source.lastSuccessAtEpochMs
+        if (canValidate) {
+            source.etag?.let { requestBuilder.header("If-None-Match", it) }
+            source.lastModified?.let { requestBuilder.header("If-Modified-Since", it) }
+        }
         _state.value = EpgImportState.Importing(EpgImportStage.Downloading)
+        val request = requestBuilder.build()
+        val call = okHttpClient.newCall(request)
+        return withProviderCancellation(call::cancel) {
+            readResponse(source, request) { call.awaitProviderResponse() }
+        }
+    }
+
+    private suspend fun readResponse(
+        source: EpgSourceEntity,
+        request: Request,
+        open: suspend () -> okhttp3.Response,
+    ): EpgImportResult {
         val response = try {
-            okHttpClient.newCall(requestBuilder.build()).execute()
+            open()
         } catch (e: IOException) {
             markFailure(source, "Unable to download EPG.")
             throw IllegalStateException("Unable to download EPG.", e)
@@ -139,12 +167,39 @@ class EpgRepository(
         response.use {
             val now = clock.nowEpochMs()
             if (it.code == 304) {
-                database.epgDao().upsertSource(source.copy(lastRefreshAtEpochMs = now, updatedAtEpochMs = now))
-                val counts = database.epgDao().channelCount(source.providerId) to database.epgDao().programmeCount(source.providerId)
+                val requestedTag = request.header("If-None-Match")
+                val returnedTag = it.header("ETag")
+                check(it.request.url == request.url &&
+                    (requestedTag != null || request.header("If-Modified-Since") != null) &&
+                    (returnedTag == null || requestedTag == returnedTag)
+                ) { "Unvalidated EPG response." }
+                val counts = database.withTransaction {
+                    check(isCurrentSource(source) && resolveUrl(source).toHttpUrl() == request.url) { "EPG source changed during refresh." }
+                    val dao = database.epgDao()
+                    val channelCount = dao.channelCount(source.providerId)
+                    check(channelCount > 0) { "No published EPG to revalidate." }
+                    dao.prune(source.providerId, now - KEEP_PAST_MS, now + KEEP_FUTURE_MS)
+                    val programmeCount = dao.programmeCount(source.providerId)
+                    dao.upsertSource(
+                        source.copy(
+                            lastRefreshAtEpochMs = now,
+                            lastSuccessAtEpochMs = now,
+                            lastErrorAtEpochMs = null,
+                            lastError = null,
+                            channelCount = channelCount,
+                            programmeCount = programmeCount,
+                            updatedAtEpochMs = now,
+                        ),
+                    )
+                    channelCount to programmeCount
+                }
+                synchronized(publishedGuides) {
+                    publishedGuides[source.providerId] = PublishedGuide(source.sourceId, request.url.toString(), now)
+                }
                 _state.value = EpgImportState.Success(source.providerId, counts.first, counts.second)
                 return EpgImportResult(source.providerId, counts.first, counts.second)
             }
-            if (!it.isSuccessful) {
+            if (!it.isSuccessful || it.code == 206) {
                 markFailure(source, "Unable to download EPG.")
                 throw IllegalStateException("Unable to download EPG.")
             }
@@ -152,7 +207,9 @@ class EpgRepository(
             body.byteStream().use { raw ->
                 val import = importStream(
                     source = source,
-                    input = decodedStream(raw, it.header("Content-Encoding"), resolvedUrl),
+                    input = decodedStream(raw, it.header("Content-Encoding"), it.request.url.encodedPath),
+                    request = request,
+                    reusable = it.request.url == request.url && !it.cacheControl.noStore,
                     etag = it.header("ETag"),
                     lastModified = it.header("Last-Modified"),
                 )
@@ -164,6 +221,8 @@ class EpgRepository(
     private suspend fun importStream(
         source: EpgSourceEntity,
         input: InputStream,
+        request: Request,
+        reusable: Boolean,
         etag: String?,
         lastModified: String?,
     ): EpgImportResult {
@@ -205,9 +264,11 @@ class EpgRepository(
             if (channelCount == 0 && programmeCount == 0) throw IllegalStateException("EPG does not contain supported data.")
             _state.value = EpgImportState.Importing(EpgImportStage.Saving, channelCount, programmeCount)
             database.withTransaction {
-                database.epgDao().replaceFromStaging(source.providerId, sessionId, batchSize)
-                val pruned = database.epgDao().prune(source.providerId, now - KEEP_PAST_MS, now + KEEP_FUTURE_MS)
-                val finalProgrammes = programmeCount - pruned
+                check(isCurrentSource(source) && resolveUrl(source).toHttpUrl() == request.url) { "EPG source changed during refresh." }
+                database.epgDao().replaceFromStaging(source.providerId, sessionId)
+                database.epgDao().prune(source.providerId, now - KEEP_PAST_MS, now + KEEP_FUTURE_MS)
+                val finalProgrammes = database.epgDao().programmeCount(source.providerId)
+                channelCount = database.epgDao().channelCount(source.providerId)
                 database.epgDao().upsertSource(
                     source.copy(
                         lastRefreshAtEpochMs = now,
@@ -223,11 +284,22 @@ class EpgRepository(
                 )
                 programmeCount = finalProgrammes.coerceAtLeast(0)
             }
+            synchronized(publishedGuides) {
+                if (reusable) publishedGuides[source.providerId] = PublishedGuide(source.sourceId, request.url.toString(), now)
+                else publishedGuides.remove(source.providerId)
+            }
             _state.value = EpgImportState.Success(source.providerId, channelCount, programmeCount)
             return EpgImportResult(source.providerId, channelCount, programmeCount)
-        } catch (throwable: Throwable) {
-            database.epgDao().deleteStagedProgrammes(sessionId)
-            database.epgDao().deleteStagedChannels(sessionId)
+        } catch (throwable: Exception) {
+            withContext(NonCancellable) {
+                try {
+                    database.epgDao().deleteStagedProgrammes(sessionId)
+                    database.epgDao().deleteStagedChannels(sessionId)
+                } catch (cleanup: Exception) {
+                    throwable.addSuppressed(cleanup)
+                }
+            }
+            currentCoroutineContext().ensureActive()
             markFailure(source, "EPG import failed.")
             _state.value = EpgImportState.Failure(EpgImportStage.Parsing, "EPG import failed.")
             throw throwable
@@ -249,19 +321,33 @@ class EpgRepository(
     }
 
     private fun decodedStream(input: InputStream, encoding: String?, url: String): InputStream {
-        val lowerEncoding = encoding.orEmpty().lowercase()
-        val lowerUrl = url.lowercase()
+        val contentEncoding = encoding?.trim()?.lowercase()
+        val buffered = input.buffered()
+        buffered.mark(2)
+        val magic = buffered.read() == 0x1f && buffered.read() == 0x8b
+        buffered.reset()
         return when {
-            "br" in lowerEncoding || lowerUrl.endsWith(".br") -> BrotliInputStream(input)
-            "gzip" in lowerEncoding || lowerUrl.endsWith(".gz") || lowerUrl.endsWith(".gzip") -> GZIPInputStream(input)
-            else -> input
+            contentEncoding == "gzip" || magic -> GZIPInputStream(buffered)
+            contentEncoding == "br" || (contentEncoding == null && url.endsWith(".br", ignoreCase = true)) ->
+                BrotliInputStream(buffered).buffered()
+            contentEncoding == null || contentEncoding == "identity" -> buffered
+            else -> throw IOException("Unsupported EPG content encoding.")
+        }
+    }
+    private suspend fun markFailure(source: EpgSourceEntity, message: String) {
+        val now = clock.nowEpochMs()
+        database.withTransaction {
+            if (isCurrentSource(source)) {
+                database.epgDao().upsertSource(
+                    source.copy(lastRefreshAtEpochMs = now, lastErrorAtEpochMs = now, lastError = SensitiveUrlMasker.mask(message), updatedAtEpochMs = now),
+                )
+            }
         }
     }
 
-    private suspend fun markFailure(source: EpgSourceEntity, message: String) {
-        val now = clock.nowEpochMs()
-        database.epgDao().upsertSource(source.copy(lastRefreshAtEpochMs = now, lastErrorAtEpochMs = now, lastError = SensitiveUrlMasker.mask(message), updatedAtEpochMs = now))
-    }
+    private suspend fun isCurrentSource(source: EpgSourceEntity): Boolean =
+        database.providerDao().findById(source.providerId) != null &&
+            database.epgDao().getSources(source.providerId).any { it == source }
 
     private fun progress(current: GuideProgramme?, now: Long): Float {
         current ?: return 0f

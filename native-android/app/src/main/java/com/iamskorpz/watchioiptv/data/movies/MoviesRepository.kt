@@ -8,6 +8,7 @@ import com.iamskorpz.watchioiptv.core.database.TmdbTrailerCacheEntity
 import com.iamskorpz.watchioiptv.core.database.VodStreamEntity
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.model.ProviderId
+import com.iamskorpz.watchioiptv.core.network.DetailRequests
 import com.iamskorpz.watchioiptv.core.security.ProviderCredentialStore
 import com.iamskorpz.watchioiptv.core.util.MediaTitleNormalizer
 import com.iamskorpz.watchioiptv.core.util.TextNormalizer
@@ -298,7 +299,12 @@ class MoviesRepository(
         )
     }
 
-    suspend fun details(movie: WatchioMovieItem): MovieDetails = withContext(ioDispatcher) {
+    private val detailRequests = DetailRequests<MovieDetails>()
+
+    suspend fun details(movie: WatchioMovieItem): MovieDetails =
+        detailRequests.load(movie.providerId, movie.id) { readDetails(movie) }
+
+    private suspend fun readDetails(movie: WatchioMovieItem): MovieDetails = withContext(ioDispatcher) {
         val cached = database.movieDetailDao().findDetail(movie.providerId.value, movie.id)
         val freshEnough = cached != null && clock.nowEpochMs() - cached.updatedAtEpochMs < DETAIL_CACHE_MS
         val detail = if (freshEnough) cached else loadXtreamDetail(movie) ?: cached
@@ -350,7 +356,14 @@ class MoviesRepository(
                 .vodInfo(credentials.username, credentials.password, vodId = movie.id)
                 .info ?: return null
             dto.toEntity(movie)
-        }.getOrNull()?.also { database.movieDetailDao().upsertDetail(it) }
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()?.let { detail ->
+            val current = database.providerDao().findById(movie.providerId.value)
+            if (current?.serverUrl != base || current.type != provider.type ||
+                credentialStore.getXtreamCredentials(movie.providerId.value) != credentials
+            ) return null
+            database.movieDetailDao().upsertDetail(detail)
+            detail
+        }
     }
 
     private suspend fun tmdbTrailer(tmdbId: Int): String? {
@@ -363,7 +376,7 @@ class MoviesRepository(
             videos.firstOrNull { it.site == "YouTube" && it.type == "Trailer" && it.official == true }
                 ?: videos.firstOrNull { it.site == "YouTube" && it.type == "Trailer" }
                 ?: videos.firstOrNull { it.site == "YouTube" }
-        }.getOrNull()?.key?.also { key ->
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()?.key?.also { key ->
             database.movieDetailDao().upsertTrailer(TmdbTrailerCacheEntity(tmdbId.toString(), "movie", key, now))
         }
     }

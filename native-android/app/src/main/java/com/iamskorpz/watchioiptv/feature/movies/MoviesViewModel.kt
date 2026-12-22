@@ -479,7 +479,7 @@ class MoviesViewModel(
 
     private fun movieDownloadState(movie: WatchioMovieItem): MovieDownloadUiState {
         val existing = downloadRecords.firstOrNull {
-            it.providerId == movie.providerId.value && it.contentId == movie.id
+            it.contentType == "Movie" && it.providerId == movie.providerId.value && it.contentId == movie.id
         }
         if (existing != null) {
             val state = runCatching { OfflineDownloadState.valueOf(existing.state) }.getOrDefault(OfflineDownloadState.Failed)

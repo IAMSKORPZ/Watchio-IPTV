@@ -12,6 +12,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.joinAll
@@ -117,16 +119,9 @@ class CatalogRefreshCoordinator(
             buildList {
                 control.inFlightFullProvider?.let(::add)
                 addAll(control.inFlightSections.values)
-            }.also {
-                control.inFlightFullProvider = null
-                control.inFlightSections.clear()
-                control.activeCount = 0
-                _activeRefreshes.update { active -> active - providerId }
-            }
+            }.onEach { it.cancel() }
         }
-        jobs.forEach { it.cancel() }
         jobs.joinAll()
-        controls.remove(providerId, control)
     }
     private val _updates = MutableSharedFlow<CatalogUpdateEvent>(extraBufferCapacity = 32)
     val updates: SharedFlow<CatalogUpdateEvent> = _updates.asSharedFlow()
@@ -169,8 +164,8 @@ class CatalogRefreshCoordinator(
             )
         }
         return when (ProviderType.fromPersisted(provider.type)) {
-            ProviderType.M3uUrl, ProviderType.M3uFile -> executeOrJoinM3uRefresh(providerId, trigger)
-            ProviderType.Xtream -> executeOrJoinXtreamFullRefresh(providerId, trigger)
+            ProviderType.M3uUrl, ProviderType.M3uFile -> executeOrJoinFullRefresh(providerId, trigger, isM3u = true)
+            ProviderType.Xtream -> executeOrJoinFullRefresh(providerId, trigger, isM3u = false)
         }
     }
 
@@ -201,77 +196,9 @@ class CatalogRefreshCoordinator(
         }
         return when (ProviderType.fromPersisted(provider.type)) {
             // M3U playlists contain Live, Movies, and Series in one file; always consolidate into a single download/parse pass.
-            ProviderType.M3uUrl, ProviderType.M3uFile -> executeOrJoinM3uRefresh(providerId, trigger)
+            ProviderType.M3uUrl, ProviderType.M3uFile -> executeOrJoinFullRefresh(providerId, trigger, isM3u = true)
             ProviderType.Xtream -> executeOrJoinXtreamSectionRefresh(providerId, contentType, trigger)
         }
-    }
-
-    private suspend fun executeOrJoinM3uRefresh(
-        providerId: ProviderId,
-        trigger: RefreshTrigger,
-    ): CatalogRefreshResult {
-        val control = controlFor(providerId)
-        val (deferred, coalesced) = control.stateMutex.withLock {
-            val activeFull = control.inFlightFullProvider
-            if (activeFull != null && activeFull.isActive) {
-                activeFull to true
-            } else {
-                lateinit var created: Deferred<CatalogRefreshResult>
-                created = coordinatorScope.async {
-                    markActive(control, providerId)
-                    try {
-                        control.withAllSectionLocks {
-                            runCatching {
-                                m3uRepository.refresh(providerId.value)
-                            }.fold(
-                                onSuccess = { state ->
-                                    val now = clock.nowEpochMs()
-                                    val status = if (state.changedSections.isNotEmpty()) {
-                                        RefreshStatus.Updated
-                                    } else {
-                                        RefreshStatus.Unchanged
-                                    }
-                                    val result = CatalogRefreshResult.Success(
-                                        providerId = providerId,
-                                        status = status,
-                                        refreshedSections = ALL_SECTIONS,
-                                        changedSections = state.changedSections,
-                                        liveCount = state.liveCount,
-                                        movieCount = state.movieCount,
-                                        seriesCount = state.seriesCount,
-                                        completedAtEpochMs = now,
-                                        coalesced = false,
-                                    )
-                                    emitUpdate(providerId, trigger, result)
-                                    result
-                                },
-                                onFailure = { error ->
-                                    if (error is CancellationException) throw error
-                                    CatalogRefreshResult.Failure(
-                                        providerId = providerId,
-                                        requestedSections = ALL_SECTIONS,
-                                        message = error.message ?: "Unable to refresh M3U provider.",
-                                        cause = error,
-                                        coalesced = false,
-                                    )
-                                },
-                            )
-                        }
-                    } finally {
-                        control.stateMutex.withLock {
-                            if (control.inFlightFullProvider === created) {
-                                control.inFlightFullProvider = null
-                            }
-                            updateActiveStateLocked(control, providerId)
-                        }
-                    }
-                }
-                control.inFlightFullProvider = created
-                created to false
-            }
-        }
-        val outcome = deferred.await()
-        return if (coalesced) outcome.withCoalesced() else outcome
     }
 
     private suspend fun executeOrJoinXtreamSectionRefresh(
@@ -282,11 +209,11 @@ class CatalogRefreshCoordinator(
         val control = controlFor(providerId)
         val (deferred, coalesced) = control.stateMutex.withLock {
             val activeFull = control.inFlightFullProvider
-            if (activeFull != null && activeFull.isActive) {
+            if (activeFull != null && !activeFull.isCompleted) {
                 return@withLock activeFull to true
             }
             val activeSection = control.inFlightSections[contentType]
-            if (activeSection != null && activeSection.isActive) {
+            if (activeSection != null && !activeSection.isCompleted) {
                 return@withLock activeSection to true
             }
             val created = startXtreamSectionDeferredLocked(
@@ -302,17 +229,18 @@ class CatalogRefreshCoordinator(
         return if (coalesced) outcome.withCoalesced() else outcome
     }
 
-    private suspend fun executeOrJoinXtreamFullRefresh(
+    private suspend fun executeOrJoinFullRefresh(
         providerId: ProviderId,
         trigger: RefreshTrigger,
+        isM3u: Boolean,
     ): CatalogRefreshResult {
         val control = controlFor(providerId)
         val (deferred, coalesced) = control.stateMutex.withLock {
             val activeFull = control.inFlightFullProvider
-            if (activeFull != null && activeFull.isActive) {
+            if (activeFull != null && !activeFull.isCompleted) {
                 return@withLock activeFull to true
             }
-            val activeSectionJobs = control.inFlightSections.filterValues { it.isActive }
+            val activeSectionJobs = control.inFlightSections.filterValues { !it.isCompleted }
             if (activeSectionJobs.isEmpty()) {
                 lateinit var created: Deferred<CatalogRefreshResult>
                 created = coordinatorScope.async {
@@ -320,7 +248,13 @@ class CatalogRefreshCoordinator(
                     try {
                         control.withAllSectionLocks {
                             runCatching {
-                                xtreamRepository.refreshProvider(providerId)
+                                if (isM3u) {
+                                    val state = m3uRepository.refresh(providerId.value)
+                                    FullRefreshCounts(state.liveCount, state.movieCount, state.seriesCount, state.changedSections)
+                                } else {
+                                    val state = xtreamRepository.refreshProvider(providerId)
+                                    FullRefreshCounts(state.liveCount, state.movieCount, state.seriesCount, state.changedSections)
+                                }
                             }.fold(
                                 onSuccess = { state ->
                                     val now = clock.nowEpochMs()
@@ -356,11 +290,8 @@ class CatalogRefreshCoordinator(
                             )
                         }
                     } finally {
-                        control.stateMutex.withLock {
-                            if (control.inFlightFullProvider === created) {
-                                control.inFlightFullProvider = null
-                            }
-                            updateActiveStateLocked(control, providerId)
+                        finishRefresh(control, providerId) {
+                            if (control.inFlightFullProvider === created) control.inFlightFullProvider = null
                         }
                     }
                 }
@@ -371,7 +302,7 @@ class CatalogRefreshCoordinator(
                 // so full-provider and section refreshes never race or duplicate network calls.
                 val sectionDeferreds = CANONICAL_SECTION_ORDER.associateWith { section ->
                     val existing = control.inFlightSections[section]
-                    if (existing != null && existing.isActive) {
+                    if (existing != null && !existing.isCompleted) {
                         existing
                     } else {
                         startXtreamSectionDeferredLocked(
@@ -418,11 +349,8 @@ class CatalogRefreshCoordinator(
                             combined
                         }
                     } finally {
-                        control.stateMutex.withLock {
-                            if (control.inFlightFullProvider === created) {
-                                control.inFlightFullProvider = null
-                            }
-                            updateActiveStateLocked(control, providerId)
+                        finishRefresh(control, providerId) {
+                            if (control.inFlightFullProvider === created) control.inFlightFullProvider = null
                         }
                     }
                 }
@@ -490,11 +418,10 @@ class CatalogRefreshCoordinator(
                     )
                 }
             } finally {
-                control.stateMutex.withLock {
+                finishRefresh(control, providerId) {
                     if (control.inFlightSections[contentType] === created) {
                         control.inFlightSections.remove(contentType)
                     }
-                    updateActiveStateLocked(control, providerId)
                 }
             }
         }
@@ -522,9 +449,21 @@ class CatalogRefreshCoordinator(
     private fun controlFor(providerId: ProviderId): ProviderRefreshControl =
         controls.getOrPut(providerId) { ProviderRefreshControl() }
 
-    private fun markActive(control: ProviderRefreshControl, providerId: ProviderId) {
-        control.activeCount += 1
-        _activeRefreshes.update { it + providerId }
+    private suspend fun markActive(control: ProviderRefreshControl, providerId: ProviderId) =
+        control.stateMutex.withLock {
+            control.activeCount += 1
+            _activeRefreshes.update { it + providerId }
+        }
+
+    private suspend fun finishRefresh(
+        control: ProviderRefreshControl,
+        providerId: ProviderId,
+        removeJob: () -> Unit,
+    ) = withContext(NonCancellable) {
+        control.stateMutex.withLock {
+            removeJob()
+            updateActiveStateLocked(control, providerId)
+        }
     }
 
     private fun updateActiveStateLocked(control: ProviderRefreshControl, providerId: ProviderId) {
@@ -542,6 +481,13 @@ class CatalogRefreshCoordinator(
         is CatalogRefreshResult.Failure -> copy(coalesced = true)
         is CatalogRefreshResult.Skipped -> this
     }
+
+    private data class FullRefreshCounts(
+        val liveCount: Int,
+        val movieCount: Int,
+        val seriesCount: Int,
+        val changedSections: Set<ContentType>,
+    )
 
     private class ProviderRefreshControl {
         val stateMutex = Mutex()

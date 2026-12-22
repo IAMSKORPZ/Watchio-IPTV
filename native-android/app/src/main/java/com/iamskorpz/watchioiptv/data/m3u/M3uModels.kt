@@ -25,7 +25,10 @@ data class ParsedM3uItem(
     val seasonNumber: Int?,
     val episodeNumber: Int?,
     val playlistOrder: Int,
+    val previousIdentity: M3uIdentity? = null,
 )
+
+data class M3uIdentity(val name: String, val groupTitle: String, val tvgId: String?)
 
 data class M3uCounts(
     val liveCount: Int,

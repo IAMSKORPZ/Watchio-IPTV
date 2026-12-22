@@ -90,7 +90,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -338,6 +340,42 @@ class CatalogRefreshPhase1Test {
         assertTrue(results.all { it is CatalogRefreshResult.Success && it.liveCount == 3 })
         assertEquals(1, results.count { it is CatalogRefreshResult.Success && !it.coalesced })
         assertEquals(4, results.count { it is CatalogRefreshResult.Success && it.coalesced })
+    }
+
+    @Test
+    fun providerCancellationClearsActiveStateAndAllowsRetry() = runBlocking {
+        enqueueXtreamCatalog(live = 2, movies = 2, series = 2)
+        val added = xtreamRepository.addProvider(xtreamInput())
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.contains("action=get_live_streams") && requests.incrementAndGet() == 1) {
+                    started.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+                return xtreamDispatcherResponse(path, live = 3, movies = 2, series = 2)
+            }
+        }
+
+        val first = async(Dispatchers.IO) {
+            runCatching { coordinator.refreshLive(added.providerId) }
+        }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            assertTrue(coordinator.isRefreshing(added.providerId))
+            withTimeout(5_000) { coordinator.cancelProviderRefreshes(added.providerId) }
+            assertTrue(first.await().exceptionOrNull() is CancellationException)
+            assertFalse(coordinator.isRefreshing(added.providerId))
+        } finally {
+            release.countDown()
+        }
+
+        val result = coordinator.refreshLive(added.providerId)
+        assertTrue(result is CatalogRefreshResult.Success)
+        assertEquals(2, requests.get())
     }
 
     @Test
@@ -1026,6 +1064,10 @@ class CatalogRefreshPhase1Test {
             override suspend fun findById(downloadId: String): OfflineDownloadEntity? = offlineRows[downloadId]
             override suspend fun findByContent(providerId: String, contentId: String): OfflineDownloadEntity? =
                 offlineRows.values.firstOrNull { it.providerId == providerId && it.contentId == contentId }
+            override suspend fun findByIdentity(providerId: String, contentId: String, contentType: String, showId: String?): OfflineDownloadEntity? =
+                offlineRows.values.firstOrNull {
+                    it.providerId == providerId && it.contentId == contentId && it.contentType == contentType && it.showId == showId
+                }
             override suspend fun getSeason(providerId: String, showId: String, seasonNumber: Int): List<OfflineDownloadEntity> =
                 offlineRows.values.filter { it.providerId == providerId && it.showId == showId && it.seasonNumber == seasonNumber }
             override fun findByIdBlocking(downloadId: String): OfflineDownloadEntity? = offlineRows[downloadId]
@@ -1188,6 +1230,10 @@ class CatalogRefreshPhase1Test {
             streams.forEach { rows[it.providerId to it.streamId] = it }
         }
 
+        override suspend fun deleteByIds(providerId: String, ids: List<String>) {
+            ids.forEach { rows.remove(providerId to it) }
+        }
+
         override suspend fun deleteByProvider(providerId: String) {
             rows.keys.removeIf { it.first == providerId }
         }
@@ -1197,6 +1243,13 @@ class CatalogRefreshPhase1Test {
 
         override suspend fun getByProvider(providerId: String): List<LiveStreamEntity> =
             rows.values.filter { it.providerId == providerId }.sortedWith(compareBy({ it.serverOrder }, { it.name }))
+
+        override suspend fun getSearchRowsPage(
+            providerId: String, limit: Int, afterOrder: Int, afterName: String, afterId: String,
+        ): List<CatalogSearchRow> = getSearchRows(providerId).searchPage(limit, afterOrder, afterName, afterId)
+
+        override suspend fun getSearchRowsByIds(providerId: String, ids: List<String>): List<CatalogSearchRow> =
+            getSearchRows(providerId).filter { it.contentId in ids }
 
         override suspend fun getSearchRows(providerId: String): List<CatalogSearchRow> =
             getByProvider(providerId).map {
@@ -1218,12 +1271,23 @@ class CatalogRefreshPhase1Test {
             movies.forEach { rows[it.providerId to it.streamId] = it }
         }
 
+        override suspend fun deleteByIds(providerId: String, ids: List<String>) {
+            ids.forEach { rows.remove(providerId to it) }
+        }
+
         override suspend fun deleteByProvider(providerId: String) {
             rows.keys.removeIf { it.first == providerId }
         }
 
         override suspend fun getByProvider(providerId: String): List<VodStreamEntity> =
             rows.values.filter { it.providerId == providerId }.sortedWith(compareBy({ it.serverOrder }, { it.name }))
+
+        override suspend fun getSearchRowsPage(
+            providerId: String, limit: Int, afterOrder: Int, afterName: String, afterId: String,
+        ): List<CatalogSearchRow> = getSearchRows(providerId).searchPage(limit, afterOrder, afterName, afterId)
+
+        override suspend fun getSearchRowsByIds(providerId: String, ids: List<String>): List<CatalogSearchRow> =
+            getSearchRows(providerId).filter { it.contentId in ids }
 
         override suspend fun getSearchRows(providerId: String): List<CatalogSearchRow> =
             getByProvider(providerId).map {
@@ -1323,6 +1387,13 @@ class CatalogRefreshPhase1Test {
 
         override suspend fun getByProvider(providerId: String): List<SeriesEntity> =
             rows.values.filter { it.providerId == providerId }.sortedWith(compareBy({ it.serverOrder }, { it.name }))
+
+        override suspend fun getSearchRowsPage(
+            providerId: String, limit: Int, afterOrder: Int, afterName: String, afterId: String,
+        ): List<CatalogSearchRow> = getSearchRows(providerId).searchPage(limit, afterOrder, afterName, afterId)
+
+        override suspend fun getSearchRowsByIds(providerId: String, ids: List<String>): List<CatalogSearchRow> =
+            getSearchRows(providerId).filter { it.contentId in ids }
 
         override suspend fun getSearchRows(providerId: String): List<CatalogSearchRow> =
             getByProvider(providerId).map {
@@ -1448,6 +1519,33 @@ class CatalogRefreshPhase1Test {
         val rows = LinkedHashMap<Pair<String, String>, M3uItemEntity>()
         val staged = LinkedHashMap<Pair<String, String>, M3uImportItemEntity>()
 
+        override suspend fun deleteAbandonedStaging() { staged.clear() }
+
+        override suspend fun deleteMissingStagedItems(providerId: String, sessionId: String, contentType: String): Int {
+            val ids = staged.values.filter {
+                it.providerId == providerId && it.sessionId == sessionId && it.contentType == contentType
+            }.mapTo(HashSet()) { it.itemId }
+            val before = rows.size
+            rows.values.removeIf { it.providerId == providerId && it.contentType == contentType && it.itemId !in ids }
+            return before - rows.size
+        }
+
+        override suspend fun upsertChangedStagedItems(providerId: String, sessionId: String, contentType: String): Long {
+            var changed = false
+            for (row in staged.values.filter {
+                it.providerId == providerId && it.sessionId == sessionId && it.contentType == contentType
+            }) {
+                val key = row.providerId to row.itemId
+                val existing = rows[key]
+                val incoming = row.toFinalEntity().copy(createdAtEpochMs = existing?.createdAtEpochMs ?: row.createdAtEpochMs)
+                if (existing?.copy(updatedAtEpochMs = incoming.updatedAtEpochMs) != incoming) {
+                    rows[key] = incoming
+                    changed = true
+                }
+            }
+            return if (changed) 1 else -1
+        }
+
         override suspend fun upsertAll(items: List<M3uItemEntity>) {
             items.forEach { rows[it.providerId to it.itemId] = it }
         }
@@ -1485,6 +1583,14 @@ class CatalogRefreshPhase1Test {
 
         override suspend fun getByProviderAndType(providerId: String, contentType: String): List<M3uItemEntity> =
             rows.values.filter { it.providerId == providerId && it.contentType == contentType }.sortedWith(compareBy({ it.playlistOrder }, { it.name }))
+
+        override suspend fun getSearchRowsByTypePage(
+            providerId: String, contentType: String, limit: Int, afterOrder: Int, afterName: String, afterId: String,
+        ): List<CatalogSearchRow> = getSearchRowsByType(providerId, contentType).searchPage(limit, afterOrder, afterName, afterId)
+
+        override suspend fun getSearchRowsByTypeAndIds(
+            providerId: String, contentType: String, ids: List<String>,
+        ): List<CatalogSearchRow> = getSearchRowsByType(providerId, contentType).filter { it.contentId in ids }
 
         override suspend fun getSearchRowsByType(providerId: String, contentType: String): List<CatalogSearchRow> =
             getByProviderAndType(providerId, contentType).map {
@@ -1524,6 +1630,9 @@ class CatalogRefreshPhase1Test {
         override suspend fun deleteSource(providerId: String, sourceId: String) { sources.remove(providerId to sourceId) }
         override suspend fun upsertStagedChannels(channels: List<EpgImportChannelEntity>) = Unit
         override suspend fun upsertStagedProgrammes(programmes: List<EpgImportProgrammeEntity>) = Unit
+        override suspend fun publishStagedChannels(providerId: String, sessionId: String) = Unit
+        override suspend fun publishMissingChannels(providerId: String, sessionId: String) = Unit
+        override suspend fun publishStagedProgrammes(providerId: String, sessionId: String) = Unit
         override suspend fun deleteStagedChannels(sessionId: String) = Unit
         override suspend fun deleteStagedProgrammes(sessionId: String) = Unit
         override suspend fun deleteChannels(providerId: String) = Unit
@@ -1567,3 +1676,10 @@ class CatalogRefreshPhase1Test {
         override suspend fun deleteExpired(beforeEpochMs: Long): Int = 0
     }
 }
+private fun List<CatalogSearchRow>.searchPage(
+    limit: Int, afterOrder: Int, afterName: String, afterId: String,
+): List<CatalogSearchRow> = sortedWith(compareBy({ it.sourceOrder }, { it.title }, { it.contentId }))
+    .filter {
+        it.sourceOrder > afterOrder || it.sourceOrder == afterOrder &&
+            (it.title > afterName || it.title == afterName && it.contentId > afterId)
+    }.take(limit)

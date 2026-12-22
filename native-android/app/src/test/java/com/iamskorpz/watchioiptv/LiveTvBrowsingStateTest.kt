@@ -30,6 +30,7 @@ import com.iamskorpz.watchioiptv.domain.repository.PlayerSettings
 import com.iamskorpz.watchioiptv.domain.repository.SettingsRepository
 import com.iamskorpz.watchioiptv.domain.repository.VideoScalingMode
 import com.iamskorpz.watchioiptv.feature.live.LiveTvViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -42,6 +43,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -183,6 +185,8 @@ class LiveTvBrowsingStateTest {
         private val channelsMap: Map<String, Map<String, List<LiveTvChannel>>>,
     ) : LiveTvRepository() {
         var selectedProvId: ProviderId? = ProviderId("provider-1")
+        var beforePlayback: suspend (LiveTvChannel) -> Unit = {}
+        var beforeNowNext: suspend (LiveTvChannel) -> Unit = {}
 
         override suspend fun selectedProviderId(): ProviderId? = selectedProvId
 
@@ -192,11 +196,15 @@ class LiveTvBrowsingStateTest {
         override suspend fun channels(providerId: ProviderId, category: LiveTvCategory): List<LiveTvChannel> =
             channelsMap[providerId.value]?.get(category.id).orEmpty()
 
-        override suspend fun playback(channel: LiveTvChannel): LiveTvPlaybackRequest =
-            LiveTvPlaybackRequest(channel, "http://example.com/${channel.id}.ts", emptyMap())
+        override suspend fun playback(channel: LiveTvChannel): LiveTvPlaybackRequest {
+            beforePlayback(channel)
+            return LiveTvPlaybackRequest(channel, "http://example.com/${channel.id}.ts", emptyMap())
+        }
 
-        override suspend fun nowNext(channel: LiveTvChannel, nowEpochMs: Long): LiveTvNowNext =
-            LiveTvNowNext("Now on ${channel.name}", "Next on ${channel.name}", 0.5f)
+        override suspend fun nowNext(channel: LiveTvChannel, nowEpochMs: Long): LiveTvNowNext {
+            beforeNowNext(channel)
+            return LiveTvNowNext("Now on ${channel.name}", "Next on ${channel.name}", 0.5f)
+        }
 
         override suspend fun nowNextForChannels(
             providerId: ProviderId,
@@ -210,6 +218,45 @@ class LiveTvBrowsingStateTest {
             EpgImportResult(providerId, 0, 0)
     }
 
+    @Test
+    fun latestChannelStartsWhileGuideIsPendingAndObsoleteResolutionCannotLoad() = runTest(testDispatcher) {
+        val provider = ProviderId("provider-1")
+        val oldChannel = testChannel(provider, "old", "Old", "all")
+        val currentChannel = testChannel(provider, "current", "Current", "all")
+        val oldResolution = CompletableDeferred<Unit>()
+        val guide = CompletableDeferred<Unit>()
+        val repository = FakeLiveTvRepo(emptyMap(), emptyMap()).apply {
+            beforePlayback = { if (it == oldChannel) oldResolution.await() }
+            beforeNowNext = { guide.await() }
+        }
+        val manager = FakePlayerManager()
+        val viewModel = LiveTvViewModel(
+            liveTvRepository = repository,
+            favoritesRepository = FakeFavoritesRepository(),
+            historyRepository = FakeHistoryRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            epgRefreshCoordinator = FakeEpgCoordinator(),
+            playerManager = manager,
+            clock = object : WatchioClock { override fun nowEpochMs(): Long = 1_000L },
+        )
+        testScheduler.runCurrent()
+
+        viewModel.selectChannel(oldChannel)
+        testScheduler.runCurrent()
+        assertEquals(0, manager.loadCount)
+
+        viewModel.selectChannel(currentChannel)
+        testScheduler.runCurrent()
+        assertEquals("http://example.com/current.ts", manager.lastLoadedMedia?.url)
+        assertFalse(guide.isCompleted)
+
+        oldResolution.complete(Unit)
+        guide.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(1, manager.loadCount)
+        assertEquals(currentChannel, viewModel.uiState.value.selectedChannel)
+        viewModel.leaveLiveTv()
+    }
     @Test
     fun sportsInitialChannelUsesCanonicalLivePlaybackWithoutDuplicatePlayer() = runTest(testDispatcher) {
         val providerId = ProviderId("provider-1")

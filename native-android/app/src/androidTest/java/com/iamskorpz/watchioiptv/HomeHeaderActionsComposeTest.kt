@@ -112,7 +112,7 @@ class HomeHeaderActionsComposeTest {
 
         composeRule.onNodeWithTag("active-server-indicator").assertIsDisplayed()
         composeRule.onNodeWithText("MediaTitans").assertIsDisplayed()
-        composeRule.onNodeWithText("Active").assertIsDisplayed()
+        composeRule.onNodeWithText("Connected").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("http://mediatitans.live:8880", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
     }
 
@@ -132,7 +132,7 @@ class HomeHeaderActionsComposeTest {
             }
         }
 
-        composeRule.onNodeWithText("Inactive").assertIsDisplayed()
+        composeRule.onNodeWithText("Connection issue").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("http://aw999.test:8880", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
     }
 }

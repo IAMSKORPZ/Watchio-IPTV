@@ -1,5 +1,6 @@
 package com.iamskorpz.watchioiptv.data.library
 
+import android.content.Context
 import com.iamskorpz.watchioiptv.core.database.CatalogSearchRow
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.model.ProviderId
@@ -29,6 +30,7 @@ data class SearchPhaseResult(
     val candidateCount: Int,
     val preparationMs: Double,
     val rankingMs: Double,
+    val catalogueRevision: Long? = null,
 )
 
 private data class IndexedSearchResult(
@@ -56,16 +58,33 @@ class SearchRepository(
     private val database: WatchioDatabase,
     private val settingsRepository: SettingsRepository,
     private val historyStore: SearchHistoryStore = EmptySearchHistoryStore,
+    indexContext: Context? = null,
+    private val mode: SearchBackendMode = SearchBackendMode.Legacy,
+    private val generation: SearchCatalogGeneration = SearchCatalogGeneration(),
+    private val eligible: ((ProviderId, ContentType, String) -> Boolean)? = null,
 ) {
-    @Volatile private var snapshot: ProviderSearchSnapshot? = null
+    @Volatile private var snapshot: Pair<Long, ProviderSearchSnapshot>? = null
+    private val index = indexContext?.let(::SearchIndex)
+    val catalogueChanges = generation.changes
+    fun isCatalogueCurrent(revision: Long) = generation.isCurrent(revision)
+    suspend fun awaitCatalogueRevision() = generation.idleRevision()
     private val snapshotMutex = Mutex()
 
     val activeProviderId: Flow<ProviderId?> = settingsRepository.selectedProviderId
     suspend fun selectedProviderId(): ProviderId? = settingsRepository.selectedProviderId.first()
 
+    internal suspend fun removeExperimentalIndex(providerId: ProviderId) {
+        index?.removeIfOwned(providerId)
+    }
+
     fun invalidate(providerId: ProviderId? = null) {
+        clearSnapshot(providerId)
+        generation.invalidate()
+    }
+
+    internal fun clearSnapshot(providerId: ProviderId?) {
         val current = snapshot
-        if (providerId == null || current?.providerId == providerId) snapshot = null
+        if (providerId == null || current?.second?.providerId == providerId) snapshot = null
     }
 
     suspend fun warm(providerId: ProviderId): SearchPhaseResult = searchPhase(
@@ -108,10 +127,49 @@ class SearchRepository(
         includeFuzzy: Boolean,
         limitPerType: Int = 500,
         fuzzyOnly: Boolean = false,
+    ): SearchPhaseResult {
+        val revision = generation.idleRevision()
+        return searchAtRevision(providerId, query, scope, includeFuzzy, limitPerType, fuzzyOnly, revision)
+    }
+
+    private suspend fun searchAtRevision(
+        providerId: ProviderId,
+        query: String,
+        scope: SearchScope,
+        includeFuzzy: Boolean,
+        limitPerType: Int,
+        fuzzyOnly: Boolean,
+        revision: Long,
+    ): SearchPhaseResult {
+        val indexed = if (mode != SearchBackendMode.Legacy && index != null) {
+            try {
+                searchIndexed(providerId, query, scope, includeFuzzy, fuzzyOnly, limitPerType, revision)
+            } catch (_: SearchIndexUnavailable) {
+                null
+            }
+        } else null
+        val result = if (mode == SearchBackendMode.Indexed && indexed != null) indexed.phase
+            else searchLegacy(providerId, query, scope, includeFuzzy, limitPerType, fuzzyOnly, revision)
+        if (!generation.isCurrent(revision)) throw CatalogueChanged()
+        if (mode == SearchBackendMode.Shadow && indexed != null) {
+            val sameOrder = result.results == indexed.phase.results
+            android.util.Log.d("WatchioSearchShadow", "matched=$sameOrder candidates=${indexed.phase.candidateCount}")
+        }
+        return result.copy(catalogueRevision = revision)
+    }
+
+    private suspend fun searchLegacy(
+        providerId: ProviderId,
+        query: String,
+        scope: SearchScope,
+        includeFuzzy: Boolean,
+        limitPerType: Int,
+        fuzzyOnly: Boolean,
+        revision: Long,
     ): SearchPhaseResult = withContext(Dispatchers.Default) {
-        val wasWarm = snapshot?.providerId == providerId
+        val wasWarm = snapshot?.let { it.first == revision && it.second.providerId == providerId } == true
         lateinit var catalog: ProviderSearchSnapshot
-        val preparationNs = measureNanoTime { catalog = getOrLoadSnapshot(providerId) }
+        val preparationNs = measureNanoTime { catalog = getOrLoadSnapshot(providerId, revision) }
         val candidates = catalog.items(scope)
         val normalized = prepareSearchText(query)
         if (normalized.normalized.isBlank() || limitPerType == 0) {
@@ -148,19 +206,21 @@ class SearchRepository(
         limitPerType: Int = 500,
         onStrong: suspend (SearchPhaseResult) -> Unit,
     ): SearchPhaseResult {
-        val strong = searchPhase(providerId, query, scope, includeFuzzy = false, limitPerType = limitPerType)
+        val revision = generation.idleRevision()
+        val strong = searchAtRevision(providerId, query, scope, false, limitPerType, false, revision)
         logPerformance("strong", scope, strong)
         onStrong(strong)
         // StateFlow conflates back-to-back values. Leave one TV/phone frame so
         // Compose can draw strong matches before fuzzy completion replaces it.
         delay(PROGRESSIVE_FRAME_MS)
-        val fuzzy = searchPhase(
+        val fuzzy = searchAtRevision(
             providerId = providerId,
             query = query,
             scope = scope,
             includeFuzzy = true,
             limitPerType = limitPerType,
             fuzzyOnly = true,
+            revision = revision,
         )
         logPerformance("fuzzy", scope, fuzzy)
         return fuzzy.copy(
@@ -176,12 +236,12 @@ class SearchRepository(
         )
     }
 
-    private suspend fun getOrLoadSnapshot(providerId: ProviderId): ProviderSearchSnapshot {
-        snapshot?.takeIf { it.providerId == providerId }?.let { return it }
+    private suspend fun getOrLoadSnapshot(providerId: ProviderId, revision: Long): ProviderSearchSnapshot {
+        snapshot?.takeIf { it.first == revision && it.second.providerId == providerId }?.second?.let { return it }
         return snapshotMutex.withLock {
-            snapshot?.takeIf { it.providerId == providerId }?.let { return@withLock it }
+            snapshot?.takeIf { it.first == revision && it.second.providerId == providerId }?.second?.let { return@withLock it }
             val provider = database.providerDao().findById(providerId.value)
-                ?: return@withLock ProviderSearchSnapshot(providerId, emptyList(), emptyList(), emptyList()).also { snapshot = it }
+                ?: return@withLock ProviderSearchSnapshot(providerId, emptyList(), emptyList(), emptyList()).also { snapshot = revision to it }
             val providerType = ProviderType.fromPersisted(provider.type)
             val built = coroutineScope {
                 val liveRows = async(Dispatchers.IO) { rows(providerId, providerType, ContentType.Live) }
@@ -194,7 +254,8 @@ class SearchRepository(
                     series = prepare(providerId, ContentType.Series, seriesRows.await(), providerType),
                 )
             }
-            snapshot = built
+            if (!generation.isCurrent(revision)) throw CatalogueChanged()
+            snapshot = revision to built
             built
         }
     }
@@ -221,35 +282,191 @@ class SearchRepository(
         } else rows
         return sourceRows.mapIndexed { index, row ->
             if (index and 127 == 0) currentCoroutineContext().ensureActive()
-            val rawTitle = if (contentType == ContentType.Series && providerType != ProviderType.Xtream) m3uSeriesTitle(row) else row.title
-            val preparedTitle = if (
-                contentType != ContentType.Live &&
-                !(contentType == ContentType.Series && providerType != ProviderType.Xtream) &&
-                row.normalizedTitle.isNotBlank()
-            ) {
-                PreparedSearchText(row.normalizedTitle, row.normalizedTitle.split(' ').filter(String::isNotBlank))
-            } else {
-                prepareSearchText(rawTitle)
-            }
-            val id = if (contentType == ContentType.Series && providerType != ProviderType.Xtream) {
-                TextNormalizer.normalizeForSearch(rawTitle).replace(' ', '-').ifBlank { row.contentId }
-            } else row.contentId
-            val result = WatchioSearchResult(
-                providerId = providerId,
-                contentType = contentType,
-                contentId = id,
-                title = rawTitle,
-                subtitle = row.subtitle,
-                imageUrl = row.imageUrl,
-                year = null,
-                rating = row.rating,
-            )
-            IndexedSearchResult(
-                result = result,
-                title = preparedTitle,
-                subtitle = row.subtitle?.takeIf(String::isNotBlank)?.let(::prepareSearchText),
+            prepareRow(providerId, contentType, row, providerType)
+        }
+    }
+
+    private fun prepareRow(
+        providerId: ProviderId,
+        contentType: ContentType,
+        row: CatalogSearchRow,
+        providerType: ProviderType,
+    ): IndexedSearchResult {
+        val rawTitle = if (contentType == ContentType.Series && providerType != ProviderType.Xtream) m3uSeriesTitle(row) else row.title
+        val preparedTitle = if (
+            contentType != ContentType.Live &&
+            !(contentType == ContentType.Series && providerType != ProviderType.Xtream) &&
+            row.normalizedTitle.isNotBlank()
+        ) {
+            PreparedSearchText(row.normalizedTitle, row.normalizedTitle.split(' ').filter(String::isNotBlank))
+        } else {
+            prepareSearchText(rawTitle)
+        }
+        val id = if (contentType == ContentType.Series && providerType != ProviderType.Xtream) {
+            TextNormalizer.normalizeForSearch(rawTitle).replace(' ', '-').ifBlank { row.contentId }
+        } else row.contentId
+        val result = WatchioSearchResult(
+            providerId = providerId,
+            contentType = contentType,
+            contentId = id,
+            title = rawTitle,
+            subtitle = row.subtitle,
+            imageUrl = row.imageUrl,
+            year = null,
+            rating = row.rating,
+        )
+        return IndexedSearchResult(
+            result = result,
+            title = preparedTitle,
+            subtitle = row.subtitle?.takeIf(String::isNotBlank)?.let(::prepareSearchText),
+            sourceOrder = row.sourceOrder,
+        )
+
+    }
+
+    internal data class Cursor(
+        val provider: ProviderId,
+        val revision: Long,
+        val query: String,
+        val scope: SearchScope,
+        val groups: Map<ContentType, Group>,
+    ) {
+        data class Group(val after: SearchOrder, val emitted: Set<String>)
+    }
+
+    internal data class IndexedPage(val phase: SearchPhaseResult, val next: Cursor?)
+
+    /** The existing screen consumes the first window; additional pages are opt-in callers only. */
+    internal suspend fun indexedPage(
+        providerId: ProviderId,
+        query: String,
+        scope: SearchScope,
+        limit: Int,
+        cursor: Cursor? = null,
+    ): IndexedPage = searchIndexed(providerId, query, scope, true, false, limit, generation.idleRevision(), cursor)
+
+    private suspend fun searchIndexed(
+        providerId: ProviderId,
+        query: String,
+        scope: SearchScope,
+        includeFuzzy: Boolean,
+        fuzzyOnly: Boolean,
+        limit: Int,
+        revision: Long,
+        cursor: Cursor? = null,
+    ): IndexedPage {
+        val store = checkNotNull(index)
+        val prepared = prepareSearchText(query)
+        require(cursor == null || (
+            cursor.provider == providerId && cursor.query == prepared.normalized &&
+                cursor.scope == scope && cursor.revision == revision
+        )) { "Search continuation no longer matches the catalogue" }
+        val provider = database.providerDao().findById(providerId.value)
+        if (provider == null) {
+            store.removeIfOwned(providerId)
+            return IndexedPage(SearchPhaseResult(SearchResults(), false, 0, 0.0, 0.0), null)
+        }
+        val providerType = ProviderType.fromPersisted(provider.type)
+        val start = System.nanoTime()
+        fun indexEntry(type: ContentType, row: CatalogSearchRow): SearchIndexEntry {
+            val entry = prepareRow(providerId, type, row, providerType)
+            return SearchIndexEntry(
+                key = if (type == ContentType.Series && providerType != ProviderType.Xtream) entry.result.title else row.contentId,
+                sourceId = row.contentId,
+                contentId = entry.result.contentId,
+                title = entry.title.normalized,
+                subtitle = entry.subtitle?.normalized,
                 sourceOrder = row.sourceOrder,
+                originalTitle = row.title,
             )
+        }
+        return store.use(
+            providerId, revision, { generation.isCurrent(revision) },
+            delta = { previous ->
+                generation.completeChange(previous, revision)?.takeIf { providerType == ProviderType.Xtream }
+            },
+            load = { type, after, size ->
+                indexedRows(providerId, providerType, type, after, size).map { indexEntry(type, it) }
+            },
+            loadChanged = { delta ->
+                indexedRowsById(providerId, providerType, delta.type, delta.ids.toList()).map { indexEntry(delta.type, it) }
+            },
+        ) { db ->
+            val buildMs = (System.nanoTime() - start) / 1_000_000.0
+            if (limit <= 0 || prepared.normalized.isBlank()) {
+                return@use IndexedPage(SearchPhaseResult(SearchResults(), false, 0, buildMs, 0.0), null)
+            }
+            val rankingStart = System.nanoTime()
+            val grouped = mutableMapOf<ContentType, List<WatchioSearchResult>>()
+            val continuation = mutableMapOf<ContentType, Cursor.Group>()
+            var candidates = 0
+            val types = when (scope) {
+                SearchScope.Global -> searchableTypes
+                SearchScope.Live -> listOf(ContentType.Live)
+                SearchScope.Movies -> listOf(ContentType.Movie)
+                SearchScope.Series -> listOf(ContentType.Series)
+            }
+            for (type in types) {
+                val previous = cursor?.groups?.get(type)
+                if (cursor != null && previous == null) continue
+                val emitted = previous?.emitted.orEmpty()
+                val size = limit.coerceAtMost((500 - emitted.size).coerceAtLeast(0))
+                if (size == 0) continue
+                val (hits, examined) = store.ranked(
+                    db, type, prepared, includeFuzzy, fuzzyOnly, size, previous?.after, emitted,
+                    eligible?.let { policy -> { id -> policy(providerId, type, id) } },
+                )
+                candidates += examined
+                val page = hits.take(size)
+                val sourceRows = page.map(SearchIndexHit::sourceId).chunked(250).flatMap { ids ->
+                    indexedRowsById(providerId, providerType, type, ids)
+                }.associateBy(CatalogSearchRow::contentId)
+                grouped[type] = page.mapNotNull { hit ->
+                    sourceRows[hit.sourceId]?.let { displayResult(prepareRow(providerId, type, it, providerType)) }
+                }
+                if (hits.size > size && emitted.size + page.size < 500) {
+                    continuation[type] = Cursor.Group(page.last().order, emitted + page.map(SearchIndexHit::contentId))
+                }
+            }
+            if (!generation.isCurrent(revision)) throw CatalogueChanged()
+            val results = SearchResults(
+                live = grouped[ContentType.Live].orEmpty(),
+                movies = grouped[ContentType.Movie].orEmpty(),
+                series = grouped[ContentType.Series].orEmpty(),
+            )
+            IndexedPage(
+                SearchPhaseResult(results, false, candidates, buildMs, (System.nanoTime() - rankingStart) / 1_000_000.0),
+                continuation.takeIf { it.isNotEmpty() }?.let { Cursor(providerId, revision, prepared.normalized, scope, it) },
+            )
+        }
+    }
+
+    private suspend fun indexedRows(
+        providerId: ProviderId, providerType: ProviderType, type: ContentType, after: SearchIndexEntry?, size: Int,
+    ): List<CatalogSearchRow> {
+        val id = providerId.value
+        val order = after?.sourceOrder ?: Int.MIN_VALUE
+        val name = after?.originalTitle.orEmpty()
+        val sourceId = after?.sourceId.orEmpty()
+        if (providerType != ProviderType.Xtream) return database.m3uItemDao().getSearchRowsByTypePage(id, type.persisted, size, order, name, sourceId)
+        return when (type) {
+            ContentType.Live -> database.liveStreamDao().getSearchRowsPage(id, size, order, name, sourceId)
+            ContentType.Movie -> database.vodDao().getSearchRowsPage(id, size, order, name, sourceId)
+            ContentType.Series -> database.seriesDao().getSearchRowsPage(id, size, order, name, sourceId)
+            else -> emptyList()
+        }
+    }
+
+    private suspend fun indexedRowsById(
+        providerId: ProviderId, providerType: ProviderType, type: ContentType, ids: List<String>,
+    ): List<CatalogSearchRow> {
+        val id = providerId.value
+        if (providerType != ProviderType.Xtream) return database.m3uItemDao().getSearchRowsByTypeAndIds(id, type.persisted, ids)
+        return when (type) {
+            ContentType.Live -> database.liveStreamDao().getSearchRowsByIds(id, ids)
+            ContentType.Movie -> database.vodDao().getSearchRowsByIds(id, ids)
+            ContentType.Series -> database.seriesDao().getSearchRowsByIds(id, ids)
+            else -> emptyList()
         }
     }
 
@@ -262,6 +479,7 @@ class SearchRepository(
         val matched = ArrayList<Pair<IndexedSearchResult, SearchRank>>()
         candidates.forEachIndexed { index, item ->
             if (index and 127 == 0) currentCoroutineContext().ensureActive()
+            if (eligible?.invoke(item.result.providerId, item.result.contentType, item.result.contentId) == false) return@forEachIndexed
             rankPreparedSearchText(item.title, item.subtitle, query, includeFuzzy)?.let { rank ->
                 if (!fuzzyOnly || rank.type == SearchMatchType.Fuzzy) matched += item to rank
             }

@@ -13,8 +13,7 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.io.encoding.Base64
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -54,7 +53,9 @@ class SecureBackupTransferServer(
     private val mutableState = MutableStateFlow(BackupTransferState())
     val state = mutableState.asStateFlow()
     private var serverSocket: ServerSocket? = null
+    private var clientSocket: Socket? = null
     private var sessionJob: Job? = null
+    private var activeSessionId: Long = 0L
 
     @Synchronized fun startExport(id: String) = start(BackupTransferDirection.EXPORT, id)
     @Synchronized fun startImport() = start(BackupTransferDirection.IMPORT, null)
@@ -66,36 +67,41 @@ class SecureBackupTransferServer(
         val token = ByteArray(TOKEN_BYTES).also(random::nextBytes)
         val listener = ServerSocket(0, 1, bindAddress).apply { soTimeout = ACCEPT_POLL_MS }
         val expiresAt = now() + SESSION_TTL_MS
+        val sessionId = ++activeSessionId
         serverSocket = listener
         mutableState.value = BackupTransferState(
             active = true,
             direction = direction,
             host = advertisedHost(),
             port = listener.localPort,
-            authorization = Base64.getUrlEncoder().withoutPadding().encodeToString(token),
+            authorization = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode(token),
             expiresAtEpochMs = expiresAt,
             message = if (direction == BackupTransferDirection.EXPORT) "Waiting for computer download." else "Waiting for computer upload.",
         )
         sessionJob = scope.launch {
             var attempts = 0
             try {
-                while (now() < expiresAt && attempts < MAX_ATTEMPTS && mutableState.value.active) {
+                while (now() < expiresAt && attempts < MAX_ATTEMPTS && isCurrentSession(sessionId)) {
                     val socket = try { listener.accept() } catch (_: SocketTimeoutException) { continue }
                     socket.use {
+                        synchronized(this@SecureBackupTransferServer) {
+                            if (!isCurrentSession(sessionId)) return@launch
+                            clientSocket = socket
+                        }
                         attempts++
-                        if (handle(it, direction, selected, token)) {
-                            complete(if (direction == BackupTransferDirection.EXPORT) "Backup transferred to computer." else "Backup received and saved inside Watchio.")
+                        if (handle(it, direction, selected, token, sessionId)) {
+                            complete(sessionId, if (direction == BackupTransferDirection.EXPORT) "Backup transferred to computer." else "Backup received and saved inside Watchio.")
                             return@launch
                         }
                     }
                 }
-                fail(if (attempts >= MAX_ATTEMPTS) "Transfer blocked after repeated invalid attempts." else "Transfer session expired.")
+                fail(sessionId, if (attempts >= MAX_ATTEMPTS) "Transfer blocked after repeated invalid attempts." else "Transfer session expired.")
             } catch (_: InterruptedException) {
                 // Explicit cancellation.
             } catch (_: java.net.SocketException) {
-                if (mutableState.value.active) fail("Transfer connection ended.")
+                if (isCurrentSession(sessionId)) fail(sessionId, "Transfer connection ended.")
             } catch (_: Throwable) {
-                fail("Secure transfer failed.")
+                fail(sessionId, "Secure transfer failed.")
             } finally {
                 token.fill(0)
                 runCatching { listener.close() }
@@ -103,7 +109,7 @@ class SecureBackupTransferServer(
         }
     }
 
-    private fun handle(socket: Socket, direction: BackupTransferDirection, selected: java.io.File?, token: ByteArray): Boolean {
+    private fun handle(socket: Socket, direction: BackupTransferDirection, selected: java.io.File?, token: ByteArray, sessionId: Long): Boolean {
         socket.soTimeout = CLIENT_TIMEOUT_MS
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
         val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
@@ -140,7 +146,10 @@ class SecureBackupTransferServer(
             val plaintext = crypt(Cipher.DECRYPT_MODE, derive(token, ENCRYPTION_LABEL), nonce, header, ciphertext)
             try {
                 crypto.validateEnvelope(plaintext)
-                store.save(plaintext, "Imported-${now()}")
+                synchronized(this) {
+                    if (!isCurrentSession(sessionId)) return false
+                    store.save(plaintext, "Imported-${now()}")
+                }
             } finally {
                 plaintext.fill(0)
             }
@@ -151,6 +160,9 @@ class SecureBackupTransferServer(
     }
 
     @Synchronized fun cancel(message: String = "Transfer cancelled.") {
+        activeSessionId++
+        runCatching { clientSocket?.close() }
+        clientSocket = null
         runCatching { serverSocket?.close() }
         serverSocket = null
         sessionJob?.cancel()
@@ -158,8 +170,20 @@ class SecureBackupTransferServer(
         if (mutableState.value.active) mutableState.value = BackupTransferState(message = message)
     }
 
-    private fun complete(message: String) { mutableState.value = BackupTransferState(message = message) }
-    private fun fail(message: String) { mutableState.value = BackupTransferState(error = message) }
+    @Synchronized
+    private fun isCurrentSession(sessionId: Long): Boolean = activeSessionId == sessionId && mutableState.value.active
+
+    @Synchronized
+    private fun complete(sessionId: Long, message: String) {
+        if (activeSessionId == sessionId) mutableState.value = BackupTransferState(message = message)
+    }
+
+    @Synchronized
+    private fun fail(sessionId: Long, message: String) {
+        if (activeSessionId == sessionId && mutableState.value.active) {
+            mutableState.value = BackupTransferState(error = message)
+        }
+    }
 
     override fun close() {
         cancel()
@@ -201,9 +225,9 @@ class SecureBackupTransferServer(
                 doFinal(value)
             }
 
-        private fun findLanAddress(): String = NetworkInterface.getNetworkInterfaces().toList()
+        private fun findLanAddress(): String = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             .asSequence().filterNot { it.isLoopback || !it.isUp }
-            .flatMap { it.inetAddresses.toList().asSequence() }
+            .flatMap { it.inetAddresses?.toList().orEmpty().asSequence() }
             .filterIsInstance<Inet4Address>()
             .firstOrNull { it.isSiteLocalAddress }?.hostAddress ?: "Unavailable"
     }

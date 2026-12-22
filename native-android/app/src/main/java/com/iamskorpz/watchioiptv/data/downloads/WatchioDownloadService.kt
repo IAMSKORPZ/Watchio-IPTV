@@ -52,6 +52,10 @@ class WatchioDownloadService : DownloadService(FOREGROUND_NOTIFICATION_ID) {
             sendAddDownload(context, WatchioDownloadService::class.java, request, true)
         }
 
+        fun resumeQueued(context: Context) {
+            sendResumeDownloads(context, WatchioDownloadService::class.java, true)
+        }
+
         fun remove(context: Context, downloadId: String) {
             sendRemoveDownload(context, WatchioDownloadService::class.java, downloadId, true)
         }

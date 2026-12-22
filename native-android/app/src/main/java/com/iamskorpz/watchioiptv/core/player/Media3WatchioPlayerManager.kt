@@ -1,6 +1,7 @@
 package com.iamskorpz.watchioiptv.core.player
 
 import android.content.Context
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -22,12 +23,17 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.iamskorpz.watchioiptv.R
 import com.iamskorpz.watchioiptv.domain.repository.PlayerSettings
 import com.iamskorpz.watchioiptv.domain.repository.SettingsRepository
 import com.iamskorpz.watchioiptv.domain.repository.VideoScalingMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,7 +49,7 @@ import java.util.concurrent.atomic.AtomicLong
 @UnstableApi
 class Media3WatchioPlayerManager(
     private val context: Context,
-    settingsRepository: SettingsRepository,
+    private val settingsRepository: SettingsRepository,
     private val offlineDataSourceFactory: DataSource.Factory? = null,
     private val onRemotePlaybackAvailable: () -> Unit = {},
     private val onRemotePlaybackFailure: (Throwable) -> Unit = {},
@@ -57,7 +63,10 @@ class Media3WatchioPlayerManager(
     private var currentMetadata = WatchioPlayerMetadata(sessionId = SESSION_ID.incrementAndGet())
     private var loadGeneration = 0L
     private var retryCount = 0
+    private var prepareStartedMs = 0L
+    private var bufferingStartedMs: Long? = null
     private var retryJob: Job? = null
+    private var settingsJob: Job? = null
     private var endpointRecoveryJob: Job? = null
     private var endpointRecoveryInProgress = false
     private var pendingTerminalError: PlaybackException? = null
@@ -70,8 +79,11 @@ class Media3WatchioPlayerManager(
     private val mutableState = MutableStateFlow<WatchioPlayerState>(WatchioPlayerState.Idle(currentMetadata))
     override val state: StateFlow<WatchioPlayerState> = mutableState
 
-    init {
-        scope.launch {
+    init { observeSettings() }
+
+    private fun observeSettings() {
+        if (settingsJob?.isActive == true) return
+        settingsJob = scope.launch {
             settingsRepository.playerSettings.collect { settings ->
                 playerSettings = settings
                 currentVideoScalingMode = settings.videoScalingMode
@@ -82,6 +94,7 @@ class Media3WatchioPlayerManager(
     }
 
     override suspend fun load(media: PlaybackMedia) {
+        currentCoroutineContext().ensureActive()
         retryJob?.cancel()
         endpointRecoveryJob?.cancel()
         endpointRecoveryInProgress = false
@@ -113,8 +126,18 @@ class Media3WatchioPlayerManager(
     }
 
     private fun loadIntoPlayer(media: PlaybackMedia, generation: Long) {
+        try {
+            prepareMedia(media, generation)
+        } catch (error: RuntimeException) {
+            if (error !is IllegalArgumentException && error !is IllegalStateException) throw error
+            failoverDiagnostics.trace("prepare-failed generation=$generation type=${error.javaClass.simpleName}")
+            player?.stop()
+            mutableState.value = WatchioPlayerState.Failed("This stream format is not supported on this device.", currentMetadata)
+        }
+    }
+
+    private fun prepareMedia(media: PlaybackMedia, generation: Long) {
         val exoPlayer = ensurePlayer()
-        exoPlayer.setPlaybackSpeed(1.0f)
         val dataSourceFactory = when (media.sourceType) {
             PlaybackSourceType.Remote -> DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
@@ -125,30 +148,41 @@ class Media3WatchioPlayerManager(
             }
         }
         val mediaItem = MediaItem.Builder()
+            .setMediaId(generation.toString())
             .setUri(media.url)
             .setMimeType(media.mimeType)
             .apply { media.cacheKey?.let(::setCustomCacheKey) }
             .build()
         val mediaSource = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
             .createMediaSource(mediaItem)
-        exoPlayer.setMediaSource(mediaSource)
+        prepareStartedMs = SystemClock.elapsedRealtime()
+        bufferingStartedMs = null
+        exoPlayer.setMediaSource(mediaSource, media.startPositionMs.takeIf { it > 0 } ?: C.TIME_UNSET)
+        exoPlayer.setPlaybackSpeed(1.0f)
         if (media.startPositionMs > 0L) {
             failoverDiagnostics.trace("seek-apply generation=$generation targetMs=${media.startPositionMs}")
-            exoPlayer.seekTo(media.startPositionMs)
         }
-        currentMetadata = currentMetadata.copy(loadGeneration = generation)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }
 
     override fun play() {
         retryJob?.cancel()
-        ensurePlayer().play()
+        val current = player ?: return
+        if (lastMedia != null && current.playbackState == Player.STATE_IDLE && current.playerError != null) {
+            retry()
+        } else {
+            current.play()
+        }
     }
 
     override fun pause() {
         retryJob?.cancel()
+        endpointRecoveryJob?.cancel()
+        endpointRecoveryInProgress = false
+        pendingTerminalError = null
         player?.pause()
         mutableState.value = WatchioPlayerState.Paused(snapshot())
     }
@@ -158,13 +192,17 @@ class Media3WatchioPlayerManager(
         endpointRecoveryJob?.cancel()
         endpointRecoveryInProgress = false
         pendingTerminalError = null
+        loadGeneration += 1
+        lastMedia = null
         player?.stop()
         player?.clearMediaItems()
-        lastMedia = null
         retryCount = 0
         endpointRecoveryGate.reset()
         currentMetadata = currentMetadata.copy(
             currentMedia = null,
+            loadGeneration = loadGeneration,
+            hasVideo = false,
+            hasAudio = false,
             positionMs = 0L,
             durationMs = null,
             isSeekable = false,
@@ -183,6 +221,7 @@ class Media3WatchioPlayerManager(
         endpointRecoveryInProgress = false
         pendingTerminalError = null
         retryCount = 0
+        endpointRecoveryGate.reset()
         lastMedia?.let { media ->
             loadGeneration += 1
             currentMetadata = snapshot().copy(
@@ -440,7 +479,6 @@ class Media3WatchioPlayerManager(
             it.isFocusable = false
             it.isFocusableInTouchMode = false
             it.isClickable = false
-            it.player = exoPlayer
             playerView = it
         }
         val matchParentParams = FrameLayout.LayoutParams(
@@ -471,28 +509,41 @@ class Media3WatchioPlayerManager(
         if (fullscreenContainer === container) fullscreenContainer = null
         val view = playerView ?: return
         if (view.parent === container) {
+            view.player = null
             container.removeView(view)
-            view.requestLayout()
         }
     }
 
     override fun release() {
+        settingsJob?.cancel()
+        settingsJob = null
         retryJob?.cancel()
         endpointRecoveryJob?.cancel()
         endpointRecoveryInProgress = false
         pendingTerminalError = null
-        playerView?.player = null
+        loadGeneration += 1
+        lastMedia = null
+        endpointRecoveryGate.reset()
+        playerView?.let { view ->
+            view.player = null
+            (view.parent as? ViewGroup)?.removeView(view)
+        }
         playerView = null
         fullscreenContainer = null
-        player?.release()
+        val releasedPlayer = player
         player = null
+        releasedPlayer?.release()
+        if (releasedPlayer != null) failoverDiagnostics.trace("player-released")
         currentMetadata = WatchioPlayerMetadata(sessionId = SESSION_ID.incrementAndGet())
         retryCount = 0
         mutableState.value = WatchioPlayerState.Released(currentMetadata)
     }
 
     private fun ensurePlayer(): ExoPlayer {
-        return player ?: ExoPlayer.Builder(context).build().also { exoPlayer ->
+        player?.let { return it }
+        observeSettings()
+        return ExoPlayer.Builder(context).build().also { exoPlayer ->
+            failoverDiagnostics.trace("player-created")
             exoPlayer.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -500,8 +551,20 @@ class Media3WatchioPlayerManager(
                     .build(),
                 true,
             )
+            fun isCurrentMedia() = player === exoPlayer && lastMedia != null &&
+                exoPlayer.currentMediaItem?.mediaId == loadGeneration.toString()
             exoPlayer.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (!isCurrentMedia() || exoPlayer.playbackState != playbackState) return
+                    val now = SystemClock.elapsedRealtime()
+                    if (playbackState == Player.STATE_BUFFERING) {
+                        if (bufferingStartedMs == null) bufferingStartedMs = now
+                    } else {
+                        bufferingStartedMs?.let { started ->
+                            failoverDiagnostics.trace("buffer-end generation=$loadGeneration durationMs=${now - started}")
+                        }
+                        bufferingStartedMs = null
+                    }
                     currentMetadata = snapshot()
                     if (playbackState == Player.STATE_READY) {
                         failoverDiagnostics.trace(
@@ -512,7 +575,6 @@ class Media3WatchioPlayerManager(
                     mutableState.value = when (playbackState) {
                         Player.STATE_BUFFERING -> WatchioPlayerState.Buffering(currentMetadata)
                         Player.STATE_READY -> if (exoPlayer.isPlaying) {
-                            currentMetadata = currentMetadata.copy(firstFrameRendered = true)
                             WatchioPlayerState.Playing(currentMetadata)
                         } else {
                             WatchioPlayerState.Paused(currentMetadata)
@@ -523,17 +585,24 @@ class Media3WatchioPlayerManager(
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    currentMetadata = snapshot().copy(firstFrameRendered = currentMetadata.firstFrameRendered)
+                    if (!isCurrentMedia() || exoPlayer.isPlaying != isPlaying) return
+                    currentMetadata = snapshot()
                     if (isPlaying) {
                         retryJob?.cancel()
-                        retryCount = 0
+                        if (endpointRecoveryInProgress) {
+                            endpointRecoveryJob?.cancel()
+                            endpointRecoveryInProgress = false
+                            pendingTerminalError = null
+                        }
                         mutableState.value = WatchioPlayerState.Playing(currentMetadata)
-                    } else if (mutableState.value !is WatchioPlayerState.Buffering && mutableState.value !is WatchioPlayerState.Connecting) {
+                    } else if (exoPlayer.playbackState == Player.STATE_READY &&
+                        mutableState.value is WatchioPlayerState.Playing
+                    ) {
                         mutableState.value = WatchioPlayerState.Paused(currentMetadata)
                     }
                 }
-
                 override fun onTracksChanged(tracks: Tracks) {
+                    if (!isCurrentMedia()) return
                     updateMetadataState()
                     val trace = snapshot()
                     failoverDiagnostics.trace(
@@ -542,33 +611,23 @@ class Media3WatchioPlayerManager(
                     )
                 }
 
-                override fun onRenderedFirstFrame() {
-                    if (lastMedia?.sourceType == PlaybackSourceType.Remote) onRemotePlaybackAvailable()
-                    currentMetadata = snapshot().copy(firstFrameRendered = true)
-                    failoverDiagnostics.trace(
-                        "first-frame generation=${currentMetadata.loadGeneration} positionMs=${currentMetadata.positionMs} " +
-                            "durationMs=${currentMetadata.durationMs ?: -1L}",
-                    )
-                    mutableState.value = if (exoPlayer.isPlaying) {
-                        WatchioPlayerState.Playing(currentMetadata)
-                    } else {
-                        WatchioPlayerState.Paused(currentMetadata)
-                    }
-                }
-
                 override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                    if (!isCurrentMedia()) return
                     updateMetadataState()
                 }
 
                 override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    if (!isCurrentMedia()) return
                     updateMetadataState()
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    if (!isCurrentMedia()) return
                     updateMetadataState()
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (!isCurrentMedia() || exoPlayer.playerError !== error) return
                     if (lastMedia?.sourceType == PlaybackSourceType.Remote) onRemotePlaybackFailure(error)
                     currentMetadata = snapshot()
                     failoverDiagnostics.trace(
@@ -584,7 +643,7 @@ class Media3WatchioPlayerManager(
                         return
                     }
                     if (
-                        endpointRecovery != null &&
+                        exoPlayer.playWhenReady && endpointRecovery != null &&
                         lastMedia?.recoveryRequest != null &&
                         PlaybackEndpointFailureClassifier.shouldAttemptRecovery(failure, attemptCount) &&
                         endpointRecoveryGate.tryStart()
@@ -596,6 +655,50 @@ class Media3WatchioPlayerManager(
                 }
             })
             exoPlayer.addAnalyticsListener(object : AnalyticsListener {
+                private val window = Timeline.Window()
+
+                private fun isCurrentEvent(event: AnalyticsListener.EventTime): Boolean =
+                    isCurrentMedia() && event.windowIndex in 0 until event.timeline.windowCount &&
+                        event.timeline.getWindow(event.windowIndex, window).mediaItem.mediaId == loadGeneration.toString()
+                override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
+                    if (!isCurrentEvent(eventTime) || currentMetadata.firstFrameRendered) return
+                    if (lastMedia?.sourceType == PlaybackSourceType.Remote) onRemotePlaybackAvailable()
+                    currentMetadata = snapshot().copy(firstFrameRendered = true)
+                    failoverDiagnostics.trace(
+                        "first-frame generation=${currentMetadata.loadGeneration} startupMs=${(renderTimeMs - prepareStartedMs).coerceAtLeast(0L)} positionMs=${currentMetadata.positionMs} " +
+                            "durationMs=${currentMetadata.durationMs ?: -1L}",
+                    )
+                    mutableState.value = if (exoPlayer.isPlaying) {
+                        WatchioPlayerState.Playing(currentMetadata)
+                    } else {
+                        WatchioPlayerState.Paused(currentMetadata)
+                    }
+                }
+
+
+                override fun onVideoDecoderInitialized(
+                    eventTime: AnalyticsListener.EventTime,
+                    decoderName: String,
+                    initializedTimestampMs: Long,
+                    initializationDurationMs: Long,
+                ) {
+                    if (isCurrentEvent(eventTime)) {
+                        failoverDiagnostics.trace(
+                            "video-decoder generation=$loadGeneration name=$decoderName initMs=$initializationDurationMs",
+                        )
+                    }
+                }
+
+                override fun onDroppedVideoFrames(
+                    eventTime: AnalyticsListener.EventTime,
+                    droppedFrames: Int,
+                    elapsedMs: Long,
+                ) {
+                    if (isCurrentEvent(eventTime)) {
+                        failoverDiagnostics.trace("dropped-frames generation=$loadGeneration count=$droppedFrames elapsedMs=$elapsedMs")
+                    }
+                }
+
                 override fun onLoadError(
                     eventTime: AnalyticsListener.EventTime,
                     loadEventInfo: LoadEventInfo,
@@ -603,7 +706,7 @@ class Media3WatchioPlayerManager(
                     error: IOException,
                     wasCanceled: Boolean,
                 ) {
-                    if (wasCanceled || endpointRecoveryInProgress || endpointRecoveryGate.hasStarted()) return
+                    if (!isCurrentEvent(eventTime) || !exoPlayer.playWhenReady || wasCanceled || endpointRecoveryInProgress || endpointRecoveryGate.hasStarted()) return
                     val media = lastMedia ?: return
                     if (media.sourceType != PlaybackSourceType.Remote || media.recoveryRequest == null) return
                     val failure = error.toPlaybackFailure()
@@ -643,12 +746,15 @@ class Media3WatchioPlayerManager(
         endpointRecoveryInProgress = true
         mutableState.value = WatchioPlayerState.Recovering("Checking provider connection...", currentMetadata)
         endpointRecoveryJob = scope.launch {
-            val result = recovery.recover(media, failure, attemptCount, capturedPositionMs)
-            if (currentMetadata.loadGeneration != generation) {
-                endpointRecoveryInProgress = false
-                pendingTerminalError = null
-                return@launch
+            val result = try {
+                recovery.recover(media, failure, attemptCount, capturedPositionMs)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                PlaybackEndpointRecoveryResult.NotRecovered
             }
+            currentCoroutineContext().ensureActive()
+            if (loadGeneration != generation) return@launch
             endpointRecoveryInProgress = false
             when (result) {
                 is PlaybackEndpointRecoveryResult.Retry -> {
@@ -685,27 +791,39 @@ class Media3WatchioPlayerManager(
 
     private fun handleStandardPlayerError(error: PlaybackException, message: String, generation: Long) {
         if (
-            playerSettings.autoRetryStreams &&
-            PlayerReliability.shouldAutoRetry(error) &&
+            player?.playWhenReady == true && playerSettings.autoRetryStreams &&
+            lastMedia?.sourceType == PlaybackSourceType.Remote &&
+            (PlayerReliability.shouldAutoRetry(error) ||
+                (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && lastMedia?.isLive == true)) &&
             retryCount < playerSettings.retryAttempts.coerceIn(1, PlayerReliability.MaxAutomaticRetries)
         ) {
-            scheduleRetry(message, generation)
+            scheduleRetry(message, generation, error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
         } else {
             mutableState.value = WatchioPlayerState.Failed(message, currentMetadata)
         }
     }
 
-    private fun scheduleRetry(message: String, generation: Long) {
+    private fun scheduleRetry(message: String, generation: Long, liveEdge: Boolean) {
         retryJob?.cancel()
         retryCount += 1
         mutableState.value = WatchioPlayerState.Recovering(message, currentMetadata)
-        val delayMs = retryCount * 1_500L
+        val delayMs = if (liveEdge) 1L else retryCount * 1_500L
+        failoverDiagnostics.trace("stream-retry generation=$generation attempt=$retryCount delayMs=$delayMs")
         retryJob = scope.launch {
             delay(delayMs)
             val media = lastMedia ?: return@launch
-            if (currentMetadata.loadGeneration != generation) return@launch
-            player?.stop()
-            loadIntoPlayer(media, generation)
+            if (loadGeneration != generation) return@launch
+            loadGeneration += 1
+            currentMetadata = currentMetadata.copy(firstFrameRendered = false, loadGeneration = loadGeneration)
+            loadIntoPlayer(media, loadGeneration)
+        }
+    }
+
+    private val loadErrorPolicy = object : DefaultLoadErrorHandlingPolicy() {
+        override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val status = info.exception.toPlaybackFailure().responseCode
+            if (status == 401 || status == 403 || status == 410 || status == 451) return C.TIME_UNSET
+            return super.getRetryDelayMsFor(info)
         }
     }
 

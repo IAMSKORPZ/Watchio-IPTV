@@ -76,4 +76,9 @@ class OfflineDownloadPolicyTest {
         isDrmProtected = drm,
         authorization = authorization,
     )
+
+    @Test
+    fun oversizedServerLengthCannotWrapStorageReserve() {
+        assertFalse(OfflineStoragePolicy.hasCapacity(Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE))
+    }
 }
