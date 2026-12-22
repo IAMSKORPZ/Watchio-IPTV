@@ -96,6 +96,7 @@ class BackupRestoreRecoveryInstrumentedTest {
             harness.injector.boundary = null
             harness.injector.additionalBoundary = null
             val restarted = harness.newRepository()
+            assertEquals(BackupRecoveryStatus.RECOVERING, restarted.recoveryStatus.value)
             restarted.recoverInterruptedRestore()
 
             harness.assertOriginal()

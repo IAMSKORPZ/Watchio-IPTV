@@ -14,7 +14,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 @SuppressLint("UnsafeOptInUsageError")
 class WatchioNativeApplication : Application(), ImageLoaderFactory {
@@ -25,12 +24,11 @@ class WatchioNativeApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        runBlocking(Dispatchers.IO) {
-            container.backupRepository.recoverInterruptedRestore()
-        }
-        if (container.backupRepository.recoveryStatus.value != BackupRecoveryStatus.READY) return
         appScope.launch(Dispatchers.IO) {
-            container.offlineMovieDownloadRepository.reconcile()
+            container.backupRepository.recoverInterruptedRestore()
+            if (container.backupRepository.recoveryStatus.value == BackupRecoveryStatus.READY) {
+                container.offlineMovieDownloadRepository.reconcile()
+            }
         }
         appScope.launch {
             combine(

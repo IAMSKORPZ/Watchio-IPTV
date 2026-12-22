@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.room.withTransaction
 import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import com.iamskorpz.watchioiptv.BuildConfig
@@ -21,8 +22,8 @@ import com.iamskorpz.watchioiptv.core.database.WatchHistoryEntity
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.security.AndroidSecretStore
 import java.security.SecureRandom
-import java.util.Base64
 import java.util.UUID
+import kotlin.io.encoding.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,7 +44,7 @@ class WatchioBackupRepository(
     private val searchGeneration: SearchCatalogGeneration = SearchCatalogGeneration(),
 ) {
     private val operationMutex = Mutex()
-    private val mutableRecoveryStatus = MutableStateFlow(BackupRecoveryStatus.READY)
+    private val mutableRecoveryStatus = MutableStateFlow(BackupRecoveryStatus.RECOVERING)
     val recoveryStatus = mutableRecoveryStatus.asStateFlow()
 
     suspend fun create(password: CharArray, includeCredentials: Boolean): ByteArray = operationMutex.withLock {
@@ -339,6 +340,7 @@ class WatchioBackupRepository(
             "long" -> this[longPreferencesKey(name)] = value.value!!.toLong()
             "float" -> this[floatPreferencesKey(name)] = value.value!!.toFloat()
             "double" -> this[doublePreferencesKey(name)] = value.value!!.toDouble()
+            "strings" -> this[stringSetPreferencesKey(name)] = value.values.toSet()
         }
     }
 
@@ -386,7 +388,7 @@ class WatchioBackupRepository(
         journalStore.cleanup(journal)
     }
 
-    private fun randomRecoveryPassword(): String = ByteArray(32).also(SecureRandom()::nextBytes).let(Base64.getEncoder()::encodeToString)
+    private fun randomRecoveryPassword(): String = ByteArray(32).also(SecureRandom()::nextBytes).let(Base64::encode)
     private fun String.validId() = isNotBlank() && length <= MAX_ID && none { it.code < 0x20 }
     private fun String.validText() = isNotBlank() && length <= MAX_TEXT && none { it.code == 0 }
     private fun String?.validOptionalValue() = this == null || (length <= MAX_VALUE && none { it.code == 0 })

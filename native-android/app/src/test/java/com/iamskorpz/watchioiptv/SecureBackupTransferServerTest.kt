@@ -71,6 +71,29 @@ class SecureBackupTransferServerTest {
         } finally { server.close() }
     }
 
+    @Test fun replacingImportInvalidatesOldConnectionAndPreservesNewSession() {
+        val store = ManagedBackupStore(temporaryFolder.newFolder("replacement"))
+        val encrypted = WatchioBackupCrypto().encrypt(payload(), "strong-test-password".toCharArray())
+        val server = server(store)
+        try {
+            server.startImport()
+            val oldSession = server.state.value
+            Socket(loopback, oldSession.port).use { oldClient ->
+                oldClient.soTimeout = 5_000
+                oldClient.getOutputStream().write(0)
+                server.startImport()
+                val replacement = server.state.value
+                assertTrue(replacement.active)
+                assertTrue(runCatching { DataInputStream(oldClient.getInputStream()).readUnsignedByte() }.isFailure)
+                assertTrue(store.list().isEmpty())
+                assertEquals(replacement, server.state.value)
+                upload(replacement.port, replacement.authorization, encrypted)
+                awaitStopped(server)
+                assertArrayEquals(encrypted, store.read(store.list().single().id))
+            }
+        } finally { server.close() }
+    }
+
     private fun server(store: ManagedBackupStore) = SecureBackupTransferServer(
         store = store,
         bindAddress = loopback,

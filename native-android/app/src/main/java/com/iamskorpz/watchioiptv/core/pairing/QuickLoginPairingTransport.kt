@@ -35,6 +35,7 @@ class QuickLoginReceiver(
     private var socket: ServerSocket? = null
     private var receiverJob: Job? = null
 
+    @Synchronized
     fun start(): QuickLoginInvitation {
         close("restart_before_start")
         stage("receiver_started")
@@ -51,13 +52,21 @@ class QuickLoginReceiver(
         return session.invitation
     }
 
+    @Synchronized
     fun close(reason: String = "lifecycle_close") {
         val wasActive = receiverJob != null || socket != null
         receiverJob?.cancel()
         receiverJob = null
-        socket?.close()
+        runCatching { socket?.close() }
         socket = null
         if (wasActive) stage("receiver_stopped reason=$reason")
+    }
+
+    @Synchronized
+    private fun failIfCurrent(server: ServerSocket, reason: String, message: String) {
+        if (socket !== server || server.isClosed) return
+        close(reason)
+        onError(message)
     }
 
     private fun accept(server: ServerSocket, session: QuickLoginSession) {
@@ -82,26 +91,27 @@ class QuickLoginReceiver(
                         client.respond(400)
                         return@use
                     }
-                    client.respond(202)
-                    stage("response_sent")
-                    close("credentials_received")
-                    onCredentials(credentials)
+                    synchronized(this) {
+                        if (socket !== server) {
+                            client.respond(400)
+                            return
+                        }
+                        client.respond(202)
+                        stage("response_sent")
+                        close("credentials_received")
+                        onCredentials(credentials)
+                    }
                     return
                 }
             }
         } catch (error: SocketTimeoutException) {
             stage("receiver_accept_failed type=${error.javaClass.simpleName} message=${error.safeMessage()}")
-            if (!server.isClosed) {
-                close("accept_timeout")
-                onError("Quick Login code expired. Start a new code.")
-            }
+            failIfCurrent(server, "accept_timeout", "Quick Login code expired. Start a new code.")
         } catch (error: Exception) {
             stage("receiver_accept_failed type=${error.javaClass.simpleName} message=${error.safeMessage()}")
+            failIfCurrent(server, "accept_error", "Quick Login connection failed.")
+        } finally {
             session.close()
-            if (!server.isClosed) {
-                close("accept_error")
-                onError("Quick Login connection failed.")
-            }
         }
     }
 }
@@ -159,27 +169,47 @@ object QuickLoginSender {
     }
 }
 
+private const val MaxHeaderLines = 64
+private const val MaxHeaderLineBytes = 4096
+
+private fun readHttpLine(input: java.io.InputStream): String? {
+    val buffer = java.io.ByteArrayOutputStream()
+    while (true) {
+        val next = input.read()
+        if (next < 0) return if (buffer.size() == 0) null else buffer.toString(Charsets.UTF_8.name())
+        if (next == '\n'.code) {
+            val bytes = buffer.toByteArray()
+            val length = if (bytes.isNotEmpty() && bytes[bytes.lastIndex] == '\r'.code.toByte()) bytes.size - 1 else bytes.size
+            return String(bytes, 0, length, Charsets.UTF_8)
+        }
+        if (buffer.size() >= MaxHeaderLineBytes) return null
+        buffer.write(next)
+    }
+}
+
 private fun Socket.readEnvelope(): QuickLoginEnvelope? {
-    val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8))
-    val request = reader.readLine() ?: return null
+    val input = java.io.BufferedInputStream(inputStream)
+    val request = readHttpLine(input) ?: return null
     if (request != "POST /pair HTTP/1.1") return null
     var contentLength = 0
+    var headerLines = 0
     while (true) {
-        val line = reader.readLine() ?: return null
+        val line = readHttpLine(input) ?: return null
         if (line.isEmpty()) break
+        if (++headerLines > MaxHeaderLines) return null
         if (line.startsWith("Content-Length:", ignoreCase = true)) {
             contentLength = line.substringAfter(':').trim().toIntOrNull() ?: return null
         }
     }
     if (contentLength !in 1..MaxEnvelopeBytes) return null
-    val body = CharArray(contentLength)
+    val body = ByteArray(contentLength)
     var offset = 0
     while (offset < contentLength) {
-        val read = reader.read(body, offset, contentLength - offset)
+        val read = input.read(body, offset, contentLength - offset)
         if (read < 0) return null
         offset += read
     }
-    return runCatching { QuickLoginCrypto.decodeEnvelope(body.concatToString()) }.getOrNull()
+    return runCatching { QuickLoginCrypto.decodeEnvelope(body.toString(Charsets.UTF_8)) }.getOrNull()
 }
 
 private fun Socket.respond(code: Int) {
@@ -194,9 +224,9 @@ private fun stage(name: String) {
 }
 
 private fun localIpv4Address(): String? {
-    val selected = selectLanAddress(NetworkInterface.getNetworkInterfaces().toList()
+    val selected = selectLanAddress(NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         .flatMap { networkInterface ->
-            networkInterface.inetAddresses.toList().map { address ->
+            networkInterface.inetAddresses?.toList().orEmpty().map { address ->
                 LanAddressCandidate(
                     interfaceName = networkInterface.name,
                     isUp = networkInterface.isUp,

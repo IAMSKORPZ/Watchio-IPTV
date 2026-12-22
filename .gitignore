@@ -32,6 +32,12 @@ native-android/.gradle/
 native-android/.kotlin/
 native-android/build/
 native-android/app/build/
+# Gradle user-home artifacts accidentally generated in the Android project.
+/native-android/caches/
+/native-android/daemon/
+/native-android/native/
+/native-android/wrapper/
+/native-android/android/FakeDependency.jar
 
 # Android generated outputs
 *.apk

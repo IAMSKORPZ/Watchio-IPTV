@@ -198,10 +198,10 @@ class M3uParser(
 
 class M3uContentClassifier {
     fun classify(url: String, name: String? = null): ContentType {
-        val haystack = "${url.lowercase()} ${name.orEmpty().lowercase()}"
+        val lowerUrl = url.lowercase()
         return when {
-            "movie" in haystack -> ContentType.Movie
-            "series" in haystack -> ContentType.Series
+            "movie" in lowerUrl -> ContentType.Movie
+            "series" in lowerUrl -> ContentType.Series
             else -> ContentType.Live
         }
     }

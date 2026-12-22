@@ -61,6 +61,20 @@ class M3uParserTest {
     }
 
     @Test
+    fun liveChannelNamesDoNotClassifyAsOnDemandContent() = runBlocking {
+        val items = parse(
+            """
+            #EXTM3U
+            #EXTINF:-1, Sky Movies
+            http://example.invalid/live/1.ts
+            #EXTINF:-1, Series Channel
+            http://example.invalid/live/2.ts
+            """.trimIndent(),
+        )
+        assertEquals(listOf(ContentType.Live, ContentType.Live), items.map { it.contentType })
+    }
+
+    @Test
     fun detectsSeriesPatternsAndToleratesMalformedValues() = runBlocking {
         val items = parse(
             """

@@ -3,7 +3,7 @@ package com.iamskorpz.watchioiptv.feature.backup
 import java.security.MessageDigest
 import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
-import java.util.Base64
+import kotlin.io.encoding.Base64
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -180,8 +180,8 @@ class WatchioBackupCrypto internal constructor(
         }
     }
 
-    private fun ByteArray.b64() = Base64.getEncoder().encodeToString(this)
-    private fun String.b64Decode(expected: Int? = null): ByteArray = runCatching { Base64.getDecoder().decode(this) }
+    private fun ByteArray.b64() = Base64.encode(this)
+    private fun String.b64Decode(expected: Int? = null): ByteArray = runCatching { Base64.decode(this) }
         .getOrElse { throw IllegalArgumentException("Invalid backup encoding.") }
         .also { if (expected != null) require(it.size == expected) { "Invalid backup encryption parameters." } }
     private fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this).joinToString("") { "%02x".format(it) }

@@ -11,7 +11,7 @@ import java.security.KeyPairGenerator
 import java.security.SecureRandom
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
-import java.util.Base64
+import kotlin.io.encoding.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
@@ -223,5 +223,5 @@ object QuickLoginCrypto {
 private fun QuickLoginInvitation.aad(): ByteArray = "$version|$session|$expiresAtEpochMs".toByteArray(StandardCharsets.UTF_8)
 private fun String.urlEncode(): String = URLEncoder.encode(this, StandardCharsets.UTF_8.name())
 private fun String.urlDecode(): String = URLDecoder.decode(this, StandardCharsets.UTF_8.name())
-private fun ByteArray.toBase64Url(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(this)
-private fun String.base64UrlDecode(): ByteArray = Base64.getUrlDecoder().decode(this)
+private fun ByteArray.toBase64Url(): String = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode(this)
+private fun String.base64UrlDecode(): ByteArray = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL).decode(this)
