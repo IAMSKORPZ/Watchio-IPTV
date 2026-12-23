@@ -110,7 +110,7 @@ internal class CompactSegment private constructor(
             while (slot >= 0 && result.size < limit) {
                 if (visited++ and 127 == 0) check()
                 val id = ids[slot]
-                if (id !in used && eligible(id) && matches(slot)) {
+                if (id !in used && matches(slot) && eligible(id)) {
                     used += id
                     val hit = hit(slot, rank, distance)
                     if (accept(hit) && selected.add(identity(id))) result += hit
@@ -158,12 +158,12 @@ internal class CompactSegment private constructor(
         while (slot >= 0) {
             if (visited++ and 127 == 0) check()
             val id = ids[slot]
-            if (id !in used && eligible(id) && identity(id) !in selected) {
+            if (id !in used) {
                 val title = title(slot)
                 if ((query.words.size == 1 || kotlin.math.abs(title.length - value.length) <= threshold) &&
                     (pieces.isEmpty() || pieces.any(title::contains))) {
                     val match = rankPreparedSearchText(title, title.split(' '), subtitle(slot), query)
-                    if (match?.type == SearchMatchType.Fuzzy) {
+                    if (match?.type == SearchMatchType.Fuzzy && eligible(id) && identity(id) !in selected) {
                         val hit = hit(slot, 4, match.distance)
                         // Slot is the stable tie breaker within this canonically sorted segment.
                         if (accept(hit)) window.offer(SearchOrder(hit.rank, hit.distance, 0, slot.toLong()), hit, identity(id))
@@ -286,9 +286,20 @@ internal class CompactSegment private constructor(
             }
         }
 
+        internal fun read(bytes: ByteArray, scope: String, generation: Long, maxRows: Int = MAX_ROWS, maxBytes: Int = MAX_PAYLOAD): CompactSegment {
+            require(bytes.size >= Long.SIZE_BYTES)
+            // Check the full payload once instead of crossing JNI for every integer.
+            val crc = CRC32().apply { update(bytes, 0, bytes.size - Long.SIZE_BYTES) }
+            return decode(bytes.inputStream(), crc, scope, generation, maxRows, maxBytes)
+        }
+
         internal fun read(stream: InputStream, scope: String, generation: Long, maxRows: Int = MAX_ROWS, maxBytes: Int = MAX_PAYLOAD): CompactSegment {
             val crc = CRC32()
-            return DataInputStream(CheckedInputStream(stream.buffered(), crc)).use { input ->
+            return decode(CheckedInputStream(stream.buffered(), crc), crc, scope, generation, maxRows, maxBytes)
+        }
+
+        private fun decode(stream: InputStream, crc: CRC32, scope: String, generation: Long, maxRows: Int, maxBytes: Int): CompactSegment {
+            return DataInputStream(stream).use { input ->
                 require(input.readInt() == MAGIC)
                 require(input.readUTF() == scope && input.readLong() == generation)
                 val rows = input.readInt()

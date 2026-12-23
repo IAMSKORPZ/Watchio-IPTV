@@ -114,9 +114,10 @@ class AppContainer(context: Context) {
         when (appContext.getSharedPreferences("watchio_search_experiment", Context.MODE_PRIVATE).getString("mode", null)) {
             "shadow" -> SearchBackendMode.Shadow
             "indexed" -> SearchBackendMode.Indexed
-            else -> SearchBackendMode.Legacy
+            "legacy" -> SearchBackendMode.Legacy
+            else -> SearchBackendMode.Indexed
         }
-    } else SearchBackendMode.Legacy
+    } else SearchBackendMode.Indexed
 
     val settingsRepository = WatchioSettingsRepository(appContext.watchioDataStore)
     val secretStore = AndroidSecretStore(appContext)
@@ -190,6 +191,7 @@ class AppContainer(context: Context) {
         m3uRepository = m3uRepository,
         clock = SystemWatchioClock,
     )
+    val contentSync by lazy { com.iamskorpz.watchioiptv.data.refresh.ContentSync(appContext, this) }
     val catalogAutoRefreshScheduler by lazy {
         CatalogAutoRefreshScheduler(
             database = database,
@@ -197,6 +199,10 @@ class AppContainer(context: Context) {
             coordinator = catalogRefreshCoordinator,
             clock = SystemWatchioClock,
             connectivityChecker = AndroidNetworkConnectivityChecker(appContext),
+            refreshHours = settingsRepository.refreshHours,
+            refreshOnStart = settingsRepository.refreshOnStart,
+            needsStartupRefresh = { contentSync.needsStartupRefresh(it) },
+            automaticAllowed = { contentSync.canRefreshAutomatically(it) },
             playerStateFlow = playerManager.state,
         )
     }

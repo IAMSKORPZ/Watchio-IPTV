@@ -137,6 +137,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.iamskorpz.watchioiptv.core.di.AppContainer
+import com.iamskorpz.watchioiptv.data.refresh.Preparation
+import com.iamskorpz.watchioiptv.data.refresh.nextRefresh
+import com.iamskorpz.watchioiptv.data.refresh.syncSections
 import com.iamskorpz.watchioiptv.core.device.DeviceInputDetection
 import com.iamskorpz.watchioiptv.core.device.detectDeviceInput
 import com.iamskorpz.watchioiptv.core.device.label
@@ -584,12 +587,17 @@ fun WatchioNativeApp(
                 LaunchedEffect(state.providersLoaded, state.providerId, state.liveCount, state.movieCount, state.seriesCount) {
                     if (state.providersLoaded && state.providerId != null) QuickLoginBootstrapTrace.finishUiReady()
                 }
-                LaunchedEffect(state.providersLoaded, state.providerId) {
-                    if (state.providersLoaded) {
-                        state.providerId?.let {
-                            container.searchRepository.warm(it)
-                            container.catalogAutoRefreshScheduler.onHomeReady(it)
+                val selected = state.providerId
+                var preparation by remember(selected) { mutableStateOf(Preparation()) }
+                var attempt by remember(selected) { mutableStateOf(0) }
+                var useCache by androidx.compose.runtime.saveable.rememberSaveable(selected?.value) { mutableStateOf(false) }
+                LaunchedEffect(state.providersLoaded, state.providerType, selected, attempt, useCache) {
+                    if (state.providersLoaded && state.providerType == ProviderType.Xtream && selected != null) {
+                        if (!useCache) {
+                            preparation = Preparation()
+                            container.contentSync.prepare(selected) { preparation = it }
                         }
+                        if (preparation.ready || useCache) container.catalogAutoRefreshScheduler.onHomeReady(selected)
                     }
                 }
                 LaunchedEffect(state.providersLoaded, state.providerType) {
@@ -599,8 +607,16 @@ fun WatchioNativeApp(
                         }
                     }
                 }
-                if (!state.providersLoaded || state.providerType != ProviderType.Xtream) {
+                if (!state.providersLoaded || state.providerType != ProviderType.Xtream || selected == null) {
                     BootstrapLoadingScreen()
+                } else if (!preparation.ready && !useCache) {
+                    ContentPreparationScreen(
+                        preparation,
+                        retry = { attempt++ },
+                        cached = { useCache = true },
+                        downloads = { navController.navigate("downloads") },
+                        providers = { navController.navigate("providers/settings") },
+                    )
                 } else HomeScreen(
                     providerSummary = state.providerSummary,
                     activeServerLabel = state.activeServerLabel,
@@ -1331,6 +1347,7 @@ fun WatchioNativeApp(
                     onQuickLogin = { navController.navigate("quick-login") },
                     onPlayer = { navController.navigate("settings/player") },
                     onEpg = { navController.navigate("settings/epg") },
+                    onContent = { navController.navigate("settings/content") },
                     onFootballData = { navController.navigate("settings/football-data") },
                     onParental = { navController.navigate("settings/parental") },
                     onStreamFormat = { navController.navigate("settings/stream-format") },
@@ -1419,6 +1436,11 @@ fun WatchioNativeApp(
                 val state by settingsViewModel.state.collectAsStateWithLifecycle()
                 SettingsDetailScreen("Stream Format", onBack = { navController.popBackStack() }) {
                     StreamFormatSettingsContent(state = state, onStreamFormat = settingsViewModel::setStreamFormat)
+                }
+            }
+            composable("settings/content") {
+                SettingsDetailScreen("Content Updates", onBack = { navController.popBackStack() }) {
+                    ContentUpdateOptions(container)
                 }
             }
             composable("settings/epg") {
@@ -3347,6 +3369,7 @@ private fun footballDataSettingsFactory(container: AppContainer): ViewModelProvi
 
 @Composable
 private fun SettingsRootScreen(
+    onContent: () -> Unit,
     onProviderManagement: () -> Unit,
     onAccount: () -> Unit,
     onQuickLogin: () -> Unit,
@@ -3371,6 +3394,7 @@ private fun SettingsRootScreen(
             SettingsCategory("Quick Login", "Move your login from phone to TV", WatchioIconKind.QuickLogin, WatchioIconKind.QuickLogin.identityColor(), onQuickLogin, "settings-quick-login"),
             SettingsCategory("Player Settings", "Playback and video settings", WatchioIconKind.Player, WatchioIconKind.Player.identityColor(), onPlayer, "settings-player-settings"),
             SettingsCategory("EPG Settings", "Guide and programme settings", WatchioIconKind.Guide, WatchioIconKind.Guide.identityColor(), onEpg, "settings-epg-settings"),
+            SettingsCategory("Content Updates", "Sync schedule and refresh all", WatchioIconKind.Guide, WatchioIconKind.Guide.identityColor(), onContent, "settings-content-updates"),
             SettingsCategory("Sports Data", "Configure fixture and broadcast data", WatchioIconKind.Football, WatchioIconColors.Football, onFootballData, "settings-football-data"),
             SettingsCategory("Parental Controls", "Restrict content and settings", WatchioIconKind.Parental, WatchioIconKind.Parental.identityColor(), onParental, "settings-parental-controls"),
             SettingsCategory("Stream Format", "Choose your preferred format", WatchioIconKind.StreamFormat, WatchioIconKind.StreamFormat.identityColor(), onStreamFormat, "settings-stream-format"),
@@ -4189,6 +4213,85 @@ internal fun EpgSettingsContent(
         accent = colors.liveTvAccent,
         onClick = onRefreshEpgNow,
     )
+}
+
+@Composable
+internal fun ContentPreparationScreen(
+    state: Preparation,
+    retry: () -> Unit,
+    cached: () -> Unit,
+    downloads: () -> Unit,
+    providers: () -> Unit,
+) {
+    val colors = LocalWatchioColors.current
+    val first = remember { FocusRequester() }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp).testTag("content-preparation"),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("Watchio", color = colors.liveTvAccent, fontWeight = FontWeight.Bold)
+        Text(if (state.failed) "Couldn’t finish setup" else "Preparing your content", color = colors.textPrimary,
+            style = LocalWatchioTypography.current.cardTitle)
+        if (!state.failed) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(0.7f), color = colors.liveTvAccent)
+        Text("${state.stage}  •  ${state.completed} of 5 steps complete", color = colors.textSecondary)
+        if (state.counts.size == 3) {
+            Text("Live TV  ${state.counts[0]}     Movies  ${state.counts[1]}     TV Shows  ${state.counts[2]}",
+                color = colors.textPrimary)
+        }
+        if (state.failed) {
+            Text("Check your connection and available storage. Saved content is still available.", color = colors.textSecondary)
+            WatchioFocusableCard("Retry", focusRequester = first, onClick = retry)
+            if (state.cached) WatchioFocusableCard("Use cached content", onClick = cached)
+            WatchioFocusableCard("Downloads", onClick = downloads)
+            WatchioFocusableCard("Provider Management", onClick = providers)
+            LaunchedEffect(Unit) { first.requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun ContentUpdateOptions(container: AppContainer) {
+    val settings = container.settingsRepository
+    val scope = rememberCoroutineScope()
+    val colors = LocalWatchioColors.current
+    val enabled by settings.automaticContentRefreshEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val hours by settings.refreshHours.collectAsStateWithLifecycle(initialValue = 24)
+    val startup by settings.refreshOnStart.collectAsStateWithLifecycle(initialValue = false)
+    val mobile by settings.refreshOnMobile.collectAsStateWithLifecycle(initialValue = false)
+    val id by settings.selectedProviderId.collectAsStateWithLifecycle(initialValue = null)
+    var work by remember(id) { mutableStateOf<Preparation?>(null) }
+    @Composable fun toggle(title: String, tag: String, value: Boolean, update: suspend (Boolean) -> Unit) {
+        ChoiceSettingRow(title, tag, listOf(true, false), value,
+            { if (it) "ON" else "OFF" }, { it.toString() }, { scope.launch { update(it) } })
+    }
+    toggle("Automatic content updates", "sync-auto", enabled, settings::setAutomaticContentRefreshEnabled)
+    ChoiceSettingRow("Refresh interval", "sync-hours", listOf(6, 12, 24, 48), hours,
+        { "${it}h" }, { it.toString() }, { scope.launch { settings.setRefreshHours(it) } }, enabled)
+    toggle("Refresh on app startup", "sync-start", startup, settings::setRefreshOnStart)
+    toggle("Automatic updates over mobile data", "sync-mobile", mobile, settings::setRefreshOnMobile)
+    Text("Automatic catalogue updates wait for playback to finish. Manage guide timing in EPG Settings.",
+        color = colors.textSecondary)
+    id?.let { provider ->
+        syncSections.forEachIndexed { index, section ->
+            val time by remember(provider, section) { settings.observeSectionRefreshEpochMs(provider, section) }
+                .collectAsStateWithLifecycle(initialValue = null)
+            val next = if (enabled) nextRefresh(time, hours)?.let(::formatEpgRefreshTime) ?: "When available" else "Manual"
+            val label = listOf("Live TV", "Movies", "TV Shows")[index]
+            Text("$label · Last: ${formatEpgRefreshTime(time)} · Next: $next", color = colors.textPrimary)
+        }
+        val current = work
+        if (current == null || current.ready || current.failed) {
+            WatchioFocusableCard("Update all content now", onClick = {
+                if (work == null || work?.ready == true || work?.failed == true) {
+                    work = Preparation()
+                    scope.launch { container.contentSync.prepare(provider, manual = true) { work = it } }
+                }
+            })
+        }
+        if (current != null) Text(if (current.failed) "Update failed at ${current.stage}. Try again." else current.stage,
+            color = colors.textSecondary)
+    }
 }
 
 private data class SettingsCategory(

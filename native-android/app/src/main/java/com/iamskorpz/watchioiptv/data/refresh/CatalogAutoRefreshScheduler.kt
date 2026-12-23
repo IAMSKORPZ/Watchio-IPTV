@@ -97,6 +97,10 @@ class CatalogAutoRefreshScheduler(
     private val initialRetryBackoffMs: Long = INITIAL_RETRY_BACKOFF_MS,
     private val maxRetryBackoffMs: Long = MAX_RETRY_BACKOFF_MS,
     private val maxRetryAfterMs: Long = MAX_RETRY_AFTER_MS,
+    private val refreshHours: Flow<Int>? = null,
+    private val refreshOnStart: Flow<Boolean>? = null,
+    private val needsStartupRefresh: (ProviderId) -> Boolean = { true },
+    private val automaticAllowed: suspend (ProviderId) -> Boolean = { true },
 ) {
     private val evaluationMutex = Mutex()
     private val stateLock = Any()
@@ -268,7 +272,7 @@ class CatalogAutoRefreshScheduler(
         val sectionRefreshAt = settingsRepository.observeSectionRefreshEpochMs(providerId, contentType).first()
             ?: provider.lastRefreshAtEpochMs
         if (sectionRefreshAt == null || sectionRefreshAt <= 0L) return true
-        val thresholdMs = thresholdFor(contentType)
+        val thresholdMs = refreshHours?.first()?.times(3_600_000L) ?: thresholdFor(contentType)
         return nowEpochMs - sectionRefreshAt >= thresholdMs
     }
 
@@ -383,6 +387,7 @@ class CatalogAutoRefreshScheduler(
             }
             val provider = resolveSelectedProvider() ?: return
             val providerId = ProviderId(provider.id)
+            if (!automaticAllowed(providerId)) return
             synchronized(stateLock) {
                 if (lastKnownSelectedProviderId == null) {
                     lastKnownSelectedProviderId = providerId
@@ -397,8 +402,10 @@ class CatalogAutoRefreshScheduler(
                 }
             }
 
+            val forceStartup = trigger == RefreshTrigger.AutomaticStartup &&
+                needsStartupRefresh(providerId) && refreshOnStart?.first() == true
             val staleSections = CANONICAL_SECTIONS.filter { section ->
-                isSectionStale(provider, section, now)
+                forceStartup || isSectionStale(provider, section, now)
             }
             if (staleSections.isEmpty()) {
                 clearDeferredState()
@@ -448,7 +455,7 @@ class CatalogAutoRefreshScheduler(
                             markDeferredByPlayback(trigger)
                             return
                         }
-                        if (!connectivityChecker.isOnline()) {
+                        if (!connectivityChecker.isOnline() || !automaticAllowed(providerId)) {
                             return
                         }
                         val currentProvider = resolveSelectedProvider()

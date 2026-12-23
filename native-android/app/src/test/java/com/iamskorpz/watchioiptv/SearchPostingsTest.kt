@@ -1,6 +1,8 @@
 package com.iamskorpz.watchioiptv
 
 import com.iamskorpz.watchioiptv.data.library.SearchMatchType
+import com.iamskorpz.watchioiptv.data.library.CompactRow
+import com.iamskorpz.watchioiptv.data.library.CompactSegment
 import com.iamskorpz.watchioiptv.data.library.SearchPostings
 import com.iamskorpz.watchioiptv.data.library.prepareSearchText
 import com.iamskorpz.watchioiptv.data.library.rankPreparedSearchText
@@ -9,6 +11,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SearchPostingsTest {
+    @Test
+    fun compactBlockChecksIntegrityAndFiltersMatchesBeforeLimiting() {
+        val rows = listOf(CompactRow(1, "red moonlight", ""), CompactRow(2, "blue moonlight", ""))
+        val out = java.io.ByteArrayOutputStream()
+        CompactSegment.from(rows).write(out, "movies", 3)
+        val bytes = out.toByteArray()
+        val fast = CompactSegment.read(bytes, "movies", 3)
+        val streamed = CompactSegment.read(bytes.inputStream(), "movies", 3)
+        for (block in listOf(fast, streamed)) {
+            val hits = block.search(prepareSearchText("moonlight"), emptyList(), 1, { it != 1L })
+            assertEquals(listOf(2L), hits.map { it.id })
+        }
+        bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CompactSegment.read(bytes, "movies", 3)
+        }
+    }
+
     private data class Row(val id: String, val title: String, val subtitle: String = "")
 
     private val catalogue = listOf(

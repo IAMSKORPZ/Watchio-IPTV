@@ -10,7 +10,6 @@ import android.system.ErrnoException
 import android.system.Os
 import com.iamskorpz.watchioiptv.core.model.ProviderId
 import com.iamskorpz.watchioiptv.domain.model.ContentType
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -340,7 +339,7 @@ internal class SearchIndex(context: Context) {
             }
         }
         return try {
-            CompactSegment.read(ByteArrayInputStream(output.toByteArray()), type.persisted, block, BLOCK_ROWS, MAX_BLOCK_BYTES)
+            CompactSegment.read(output.toByteArray(), type.persisted, block, BLOCK_ROWS, MAX_BLOCK_BYTES)
         } catch (failure: IllegalArgumentException) {
             throw IOException("Invalid compact block", failure)
         }
@@ -416,17 +415,19 @@ internal class SearchIndex(context: Context) {
         }
         for (block in blocks) {
             check()
-            val metadata = db.rawQuery("""
-                SELECT source_id,content_id,source_order,original,id FROM entry WHERE block_id=?
-            """.trimIndent(), arrayOf(block.toString())).use { rows ->
-                buildMap {
-                    while (rows.moveToNext()) {
-                        val meta = Meta(rows.getString(0), rows.getString(1), rows.getInt(2), rows.getString(3), rows.getLong(4))
-                        if (visible(meta)) put(meta.id, meta)
+            val metadata by lazy(LazyThreadSafetyMode.NONE) {
+                db.rawQuery("""
+                    SELECT source_id,content_id,source_order,original,id FROM entry WHERE block_id=?
+                """.trimIndent(), arrayOf(block.toString()), signal).use { rows ->
+                    buildMap {
+                        while (rows.moveToNext()) {
+                            if (rows.position and 127 == 0) check()
+                            val meta = Meta(rows.getString(0), rows.getString(1), rows.getInt(2), rows.getString(3), rows.getLong(4))
+                            if (visible(meta)) put(meta.id, meta)
+                        }
                     }
                 }
             }
-            if (metadata.isEmpty()) continue
             val segment = loadBlock(db, type, block, check)
             val hits = segment.search(query, emptyList(), limit + 1,
                 eligible = { examined++; it in metadata },

@@ -38,7 +38,9 @@ class WatchioNativeApplication : Application(), ImageLoaderFactory {
             ) { enabled, interval, recoveryStatus -> Triple(enabled, interval, recoveryStatus) }
                 .distinctUntilChanged()
                 .collect { (enabled, interval, recoveryStatus) ->
-                    container.epgAutoRefreshScheduler.apply(enabled && recoveryStatus == BackupRecoveryStatus.READY, interval)
+                    if (recoveryStatus == BackupRecoveryStatus.READY) {
+                        container.epgAutoRefreshScheduler.apply(enabled, interval)
+                    }
                 }
         }
     }

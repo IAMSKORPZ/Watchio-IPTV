@@ -35,6 +35,11 @@ fun verifySigningIdentity(identity: WatchioSigningIdentity, values: Map<String, 
     }
 }
 
+// Opt-in side-by-side installation for the two-step content sync acceptance test.
+val syncGate = providers.gradleProperty("watchioSyncGate").orNull?.also {
+    require(it == "login" || it == "upgrade")
+}
+
 android {
     packaging.resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
     namespace = "com.iamskorpz.watchioiptv"
@@ -152,11 +157,11 @@ android {
         }
         create("uitest") {
             initWith(getByName("local"))
-            applicationIdSuffix = ".uitest"
+            applicationIdSuffix = if (syncGate == null) ".uitest" else ".uitest.syncgate"
             versionNameSuffix = "-uitest"
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("debug")
-            resValue("string", "app_name", "Watchio IPTV Test")
+            resValue("string", "app_name", if (syncGate == null) "Watchio IPTV Test" else "Watchio Sync Test")
             buildConfigField("String", "UPDATE_CHANNEL", "\"uitest\"")
             buildConfigField("String", "UPDATE_CHANNEL_DISPLAY_NAME", "\"Test\"")
             buildConfigField("String", "UPDATE_MANIFEST_URL", "\"watchio://uitest/update.json\"")
@@ -232,7 +237,7 @@ android {
 androidComponents {
     onVariants(selector().withBuildType("uitest")) { variant ->
         variant.outputs.forEach { output ->
-            output.versionCode.set(900013)
+            output.versionCode.set(if (syncGate == "upgrade") 900014 else 900013)
         }
     }
 }

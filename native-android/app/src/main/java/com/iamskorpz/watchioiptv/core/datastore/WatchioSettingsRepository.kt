@@ -35,6 +35,26 @@ import kotlinx.coroutines.flow.first
 class WatchioSettingsRepository(
     private val dataStore: DataStore<Preferences>,
 ) : SettingsRepository {
+    private val refreshHoursKey = intPreferencesKey("catalog_refresh_hours")
+    private val startupKey = booleanPreferencesKey("catalog_refresh_on_start")
+    private val mobileKey = booleanPreferencesKey("catalog_refresh_mobile")
+    val refreshHours = dataStore.data.map { it[refreshHoursKey]?.takeIf { h -> h in listOf(6, 12, 24, 48) } ?: 24 }
+    val refreshOnStart = dataStore.data.map { it[startupKey] ?: false }
+    val refreshOnMobile = dataStore.data.map { it[mobileKey] ?: false }
+
+    suspend fun setRefreshHours(hours: Int) {
+        require(hours in listOf(6, 12, 24, 48))
+        dataStore.edit { it[refreshHoursKey] = hours }
+    }
+
+    suspend fun setRefreshOnStart(enabled: Boolean) {
+        dataStore.edit { it[startupKey] = enabled }
+    }
+
+    suspend fun setRefreshOnMobile(enabled: Boolean) {
+        dataStore.edit { it[mobileKey] = enabled }
+    }
+
     override val selectedProviderId: Flow<ProviderId?> = dataStore.data.map { preferences ->
         preferences[SelectedProviderId]?.let(::ProviderId)
     }

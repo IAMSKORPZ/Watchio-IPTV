@@ -750,14 +750,14 @@ class XtreamRepository(
 
             started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_provider_select_started")
-            settingsRepository.setSelectedProviderId(providerId)
             settingsRepository.setProviderExpiryEpochMs(providerId, auth.expiration?.toLongOrNull()?.let { it * 1_000L })
             settingsRepository.persistAccountMetadata(providerId, auth)
             settingsRepository.setDeviceModeOnboardingCompleted(true)
             settingsRepository.setSectionRefreshEpochMs(providerId, ContentType.Live, now)
+            startDeferredCatalogSync(providerId, api, username, password)
+            settingsRepository.setSelectedProviderId(providerId)
             QuickLoginBootstrapTrace.mark("quicklogin_provider_select_completed", started)
 
-            startDeferredCatalogSync(providerId, api, username, password)
             XtreamImportState.Success(
                 providerId = providerId,
                 liveCount = live.size,
