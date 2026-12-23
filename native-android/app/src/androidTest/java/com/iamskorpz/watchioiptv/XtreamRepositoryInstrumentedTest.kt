@@ -1,6 +1,23 @@
 package com.iamskorpz.watchioiptv
 
 import android.content.Context
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import com.iamskorpz.watchioiptv.core.datastore.WatchioSettingsRepository
+import com.iamskorpz.watchioiptv.core.util.SystemWatchioClock
+import com.iamskorpz.watchioiptv.core.security.AndroidSecretStore
+import com.iamskorpz.watchioiptv.data.xtream.WatchioEndpointConfigSource
+import com.iamskorpz.watchioiptv.data.xtream.WatchioEndpointManager
+import com.iamskorpz.watchioiptv.data.m3u.M3uRepository
+import com.iamskorpz.watchioiptv.data.epg.EpgRefreshCoordinator
+import com.iamskorpz.watchioiptv.data.epg.EpgRepository
+import com.iamskorpz.watchioiptv.data.library.SearchRepository
+import com.iamskorpz.watchioiptv.data.library.SearchBackendMode
+import com.iamskorpz.watchioiptv.data.library.SearchScope
+import com.iamskorpz.watchioiptv.data.refresh.ContentSync
+import com.iamskorpz.watchioiptv.data.refresh.Preparation
+import com.iamskorpz.watchioiptv.data.refresh.CatalogRefreshCoordinator
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -295,6 +312,99 @@ class XtreamRepositoryInstrumentedTest {
         request.path?.contains("action=get_series_categories") == true -> json(categories("series", 1))
         request.path?.contains("action=get_series") == true -> json(series(1))
         else -> json("""{"user_info":{"username":"fake-user","auth":1,"status":"Active"},"server_info":{}}""")
+    }
+
+    @Test
+    fun managedContentFirstLoginAndUpgrade() = runBlocking {
+        val args = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        check(base.packageName == "com.iamskorpz.watchioiptv.uitest.syncgate" ||
+            (base.packageName == "com.iamskorpz.watchioiptv.uitest" && !args.containsKey("phase")))
+        val name = "sync-" + java.util.UUID.fromString(args.getString("syncId") ?: java.util.UUID.randomUUID().toString())
+        val folder = java.io.File(base.noBackupFilesDir, name).apply { mkdirs() }
+        val isolated = object : android.content.ContextWrapper(base) {
+            override fun getNoBackupFilesDir() = folder
+            override fun getSharedPreferences(key: String, mode: Int) = base.getSharedPreferences("$name-$key", mode)
+        }
+        val job = kotlinx.coroutines.SupervisorJob()
+        val scope = kotlinx.coroutines.CoroutineScope(job + kotlinx.coroutines.Dispatchers.IO)
+        val prefs = WatchioSettingsRepository(PreferenceDataStoreFactory.create(scope = scope) {
+            java.io.File(folder, "state.preferences_pb")
+        })
+        val db = Room.databaseBuilder(base, WatchioDatabase::class.java, "$name.db").build()
+        try {
+            val upgrade = args.getString("phase") == "upgrade"
+            val port = java.io.File(folder, "port")
+            server.shutdown()
+            server = MockWebServer()
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), if (upgrade) port.readText().toInt() else 0)
+            if (!upgrade) port.writeText(server.port.toString())
+            val address = "http://127.0.0.1:${server.port}"
+            val manager = WatchioEndpointManager(object : WatchioEndpointConfigSource {
+                override suspend fun remote(): String? = null
+                override suspend fun cached(): String? = null
+                override suspend fun bundled() = """{"version":1,"endpoints":[{"id":"fixture","url":"$address"}]}"""
+                override suspend fun saveCache(raw: String) = Unit
+                override fun lastWorking(): String? = null
+                override fun saveLastWorking(url: String) = Unit
+                override fun clearLastWorking() = Unit
+            })
+            val guideRequests = AtomicInteger()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.path?.startsWith("/xmltv.php") == true) {
+                        guideRequests.incrementAndGet()
+                        val format = java.text.SimpleDateFormat("yyyyMMddHHmmss Z", java.util.Locale.US)
+                        val now = System.currentTimeMillis()
+                        val start = format.format(java.util.Date(now - 60000))
+                        val end = format.format(java.util.Date(now + 3600000))
+                        return MockResponse().setBody("""<tv><channel id="live.1"><display-name>Live 1</display-name></channel><programme channel="live.1" start="$start" stop="$end"><title>Fixture</title></programme></tv>""")
+                    }
+                    if (upgrade && request.path?.contains("action=get_vod_streams") == true) return json(vodStreams(2))
+                    return twoPhaseResponse(request)
+                }
+            }
+            val network = NetworkModule()
+            val clock = SystemWatchioClock
+            val credentialStore = ProviderCredentialStore(AndroidSecretStore(base, "$name-secrets"))
+            val xtream = XtreamRepository(database = db, credentialStore = credentialStore, settingsRepository = prefs,
+                retrofitFactory = network::retrofit, clock = clock, searchGeneration = searchGeneration, endpointManager = manager)
+            val m3u = M3uRepository(db, network.okHttpClient, prefs, clock, { null })
+            val catalog = CatalogRefreshCoordinator(db, xtream, m3u, clock, scope)
+            val guide = EpgRefreshCoordinator(database = db, epgRepository = EpgRepository(db, network.okHttpClient, credentialStore, clock))
+            val search = SearchRepository(db, prefs, indexContext = isolated, mode = SearchBackendMode.Indexed, generation = searchGeneration)
+            fun sync() = ContentSync(isolated, db, prefs, xtream, catalog, guide, search)
+            val state = java.io.File(folder, "installed")
+            val id = if (upgrade) {
+                val saved = checkNotNull(prefs.selectedProviderId.first())
+                assertEquals("${saved.value}:900013", state.readText())
+                assertEquals(900014, BuildConfig.VERSION_CODE)
+                assertEquals(1, xtream.counts(saved).movieCount)
+                assertNotNull(credentialStore.getXtreamCredentials(saved.value))
+                saved
+            } else {
+                assertNull(prefs.selectedProviderId.first())
+                xtream.addProvider(input().copy(managed = true)).providerId
+            }
+            val stages = mutableListOf<Preparation>()
+            sync().prepare(id) { stages.add(it) }
+            assertTrue(stages.map { it.stage }.toString(), stages.last().ready)
+            assertEquals(5, stages.last().completed)
+            assertEquals(listOf(1, if (upgrade) 2 else 1, 1), stages.last().counts)
+            assertEquals(id, prefs.selectedProviderId.first())
+            assertEquals(1, guideRequests.get())
+            assertNotNull(guide.latestSuccessForProvider(id.value))
+            assertEquals(if (upgrade) 2 else 1, search.search(id, "movie", SearchScope.Movies).movies.size)
+            val requests = server.requestCount
+            stages.clear()
+            sync().prepare(id) { stages.add(it) }
+            assertTrue(stages.single().ready)
+            assertEquals(requests, server.requestCount)
+            state.writeText("${id.value}:${BuildConfig.VERSION_CODE}")
+        } finally {
+            job.cancelAndJoin()
+            db.close()
+        }
     }
 
     private fun input(displayName: String = "Provider A") = XtreamCredentialsInput(

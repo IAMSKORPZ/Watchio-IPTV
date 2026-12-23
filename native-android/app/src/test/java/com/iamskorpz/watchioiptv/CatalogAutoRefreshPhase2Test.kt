@@ -601,6 +601,42 @@ class CatalogAutoRefreshPhase2Test {
         runCurrent()
     }
 
+    @Test
+    fun configuredDailyAndTwoDaySchedulesHonorAllSectionsAndNetworkPolicy() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val hours = kotlinx.coroutines.flow.MutableStateFlow(24)
+        val scheduler = CatalogAutoRefreshScheduler(
+            database = database,
+            settingsRepository = settings,
+            coordinator = coordinator,
+            clock = clock,
+            connectivityChecker = connectivityChecker,
+            schedulerScope = scope,
+            refreshHours = hours,
+            automaticAllowed = { false },
+        )
+        try {
+            enqueueXtreamCatalog(live = 1, movies = 1, series = 1)
+            val id = xtreamRepository.addProvider(xtreamInput()).providerId
+            val before = server.requestCount
+            val start = clock.nowEpochMs()
+            scheduler.onAppForegrounded()
+            for (interval in listOf(6, 12, 24, 48)) {
+                hours.value = interval
+                val due = start + interval * 3_600_000L
+                for (type in listOf(ContentType.Live, ContentType.Movie, ContentType.Series)) {
+                    assertFalse(scheduler.isSectionStale(id, type, due - 1))
+                    assertTrue(scheduler.isSectionStale(id, type, due))
+                }
+                clock.set(due)
+                scheduler.checkNow()
+                assertEquals(before, server.requestCount)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun createScheduler(scope: CoroutineScope): CatalogAutoRefreshScheduler =
         CatalogAutoRefreshScheduler(
             database = database,

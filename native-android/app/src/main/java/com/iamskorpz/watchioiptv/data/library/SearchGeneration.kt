@@ -3,6 +3,8 @@ package com.iamskorpz.watchioiptv.data.library
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.iamskorpz.watchioiptv.core.model.ProviderId
 import com.iamskorpz.watchioiptv.domain.model.ContentType
 
@@ -59,6 +61,20 @@ class SearchCatalogGeneration {
     }
 
     suspend fun idleRevision(): Long = changes.first { it.writers == 0 }.revision
+
+    /** A concurrent catalogue commit invalidates the work, not the user's request. */
+    internal suspend fun <T> readCurrent(read: suspend (Long) -> T): T {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val revision = idleRevision()
+            try {
+                val result = read(revision)
+                if (isCurrent(revision)) return result
+            } catch (changed: CatalogueChanged) {
+                if (isCurrent(revision)) throw changed
+            }
+        }
+    }
     fun isCurrent(revision: Long): Boolean = state.value == State(revision)
 }
 

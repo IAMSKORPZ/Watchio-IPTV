@@ -18,6 +18,7 @@ class EpgAutoRefreshScheduler(context: Context) {
             return
         }
         val request = PeriodicWorkRequestBuilder<EpgAutoRefreshWorker>(interval.days, TimeUnit.DAYS)
+            .setInitialDelay(interval.days, TimeUnit.DAYS)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -28,7 +29,7 @@ class EpgAutoRefreshScheduler(context: Context) {
             .build()
         workManager.enqueueUniquePeriodicWork(
             UniqueWorkName,
-            ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request,
         )
     }

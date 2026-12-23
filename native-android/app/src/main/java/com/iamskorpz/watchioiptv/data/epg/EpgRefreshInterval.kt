@@ -6,7 +6,7 @@ enum class EpgRefreshInterval(val persisted: String, val days: Long, val label: 
     SevenDays("7_days", 7, "7 Days");
 
     companion object {
-        val Default = ThreeDays
+        val Default = OneDay
 
         fun fromPersisted(value: String?): EpgRefreshInterval =
             entries.firstOrNull { it.persisted == value } ?: Default

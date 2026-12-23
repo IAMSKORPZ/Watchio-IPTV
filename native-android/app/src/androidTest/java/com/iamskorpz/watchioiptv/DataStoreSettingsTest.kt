@@ -101,13 +101,28 @@ class DataStoreSettingsTest {
     @Test
     fun epgRefreshDefaultsAndIntervalPersist() = runBlocking {
         assertEquals(true, repository.epgAutoRefreshEnabled.first())
-        assertEquals(EpgRefreshInterval.ThreeDays, repository.epgRefreshInterval.first())
+        assertEquals(EpgRefreshInterval.OneDay, repository.epgRefreshInterval.first())
 
         repository.setEpgAutoRefreshEnabled(false)
-        repository.setEpgRefreshInterval(EpgRefreshInterval.OneDay)
+        repository.setEpgRefreshInterval(EpgRefreshInterval.ThreeDays)
 
         assertEquals(false, repository.epgAutoRefreshEnabled.first())
+        assertEquals(EpgRefreshInterval.ThreeDays, repository.epgRefreshInterval.first())
+        repository.setEpgRefreshInterval(EpgRefreshInterval.OneDay)
         assertEquals(EpgRefreshInterval.OneDay, repository.epgRefreshInterval.first())
+    }
+
+    @Test
+    fun contentScheduleDefaultsAndOverridesPersist() = runBlocking {
+        assertEquals(24, repository.refreshHours.first())
+        assertEquals(false, repository.refreshOnStart.first())
+        assertEquals(false, repository.refreshOnMobile.first())
+        repository.setRefreshHours(48)
+        repository.setRefreshOnStart(true)
+        repository.setRefreshOnMobile(true)
+        assertEquals(48, repository.refreshHours.first())
+        assertEquals(true, repository.refreshOnStart.first())
+        assertEquals(true, repository.refreshOnMobile.first())
     }
 
     @Test

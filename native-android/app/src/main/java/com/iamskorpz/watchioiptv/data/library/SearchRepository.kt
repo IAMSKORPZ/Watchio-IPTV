@@ -128,8 +128,9 @@ class SearchRepository(
         limitPerType: Int = 500,
         fuzzyOnly: Boolean = false,
     ): SearchPhaseResult {
-        val revision = generation.idleRevision()
-        return searchAtRevision(providerId, query, scope, includeFuzzy, limitPerType, fuzzyOnly, revision)
+        return generation.readCurrent { revision ->
+            searchAtRevision(providerId, query, scope, includeFuzzy, limitPerType, fuzzyOnly, revision)
+        }
     }
 
     private suspend fun searchAtRevision(
@@ -205,8 +206,7 @@ class SearchRepository(
         scope: SearchScope,
         limitPerType: Int = 500,
         onStrong: suspend (SearchPhaseResult) -> Unit,
-    ): SearchPhaseResult {
-        val revision = generation.idleRevision()
+    ): SearchPhaseResult = generation.readCurrent { revision ->
         val strong = searchAtRevision(providerId, query, scope, false, limitPerType, false, revision)
         logPerformance("strong", scope, strong)
         onStrong(strong)
@@ -223,7 +223,7 @@ class SearchRepository(
             revision = revision,
         )
         logPerformance("fuzzy", scope, fuzzy)
-        return fuzzy.copy(
+        fuzzy.copy(
             results = SearchResults(
                 live = (strong.results.live + fuzzy.results.live).distinctBy(WatchioSearchResult::contentId).take(limitPerType),
                 movies = (strong.results.movies + fuzzy.results.movies).distinctBy(WatchioSearchResult::contentId).take(limitPerType),
