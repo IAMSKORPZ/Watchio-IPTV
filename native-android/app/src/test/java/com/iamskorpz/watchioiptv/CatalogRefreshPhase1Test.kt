@@ -326,13 +326,23 @@ class CatalogRefreshPhase1Test {
         }
 
         clock.set(2_000L)
-        val jobs = (1..5).map {
-            async(Dispatchers.IO) {
-                coordinator.refreshProvider(added.providerId, RefreshTrigger.Manual)
-            }
+        val leader = async(Dispatchers.IO) {
+            coordinator.refreshProvider(added.providerId, RefreshTrigger.Manual)
         }
-        assertTrue(startedLatch.await(5, TimeUnit.SECONDS))
-        releaseLatch.countDown()
+        val jobs = try {
+            assertTrue("First refresh never reached live streams", startedLatch.await(5, TimeUnit.SECONDS))
+            // FakeProviderDao reads synchronously. Run each joiner up to the shared
+            // refresh await before allowing the server to complete the first request.
+            val joiners = List(4) {
+                async(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    coordinator.refreshProvider(added.providerId, RefreshTrigger.Manual)
+                }
+            }
+            assertTrue("Refresh completed before release", leader.isActive && joiners.all { it.isActive })
+            listOf(leader) + joiners
+        } finally {
+            releaseLatch.countDown()
+        }
         val results = jobs.awaitAll()
 
         assertEquals(1, liveStreamRequests.get())
