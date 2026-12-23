@@ -1,23 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "versionCode": 21,
-  "versionName": "0.1.8",
+  "versionCode": 24,
+  "versionName": "0.1.9",
   "minimumSupportedVersionCode": 1,
-  "mandatory": true,
-  "publishedAt": "2026-12-05T18:35:00.810946Z",
+  "mandatory": false,
+  "publishedAt": "2026-12-23T18:45:48.472356Z",
   "releaseNotes": [
-    "Improved Backup & Restore reliability",
-    "Fixed Backup screen crashes on Android phones",
-    "Fixed restore file selection and password-protected restores",
-    "Improved playback recovery for interrupted streams",
-    "Improved handling of unavailable or missing stream segments",
-    "General stability and reliability improvements"
+    "Prepare and cache content on first login and after updates. Configure refresh intervals and retry failed updates. Improve search and catalogue refresh stability."
   ],
-  "githubRelease": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/tag/v0.1.8",
+  "githubRelease": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/tag/v0.1.9",
   "apk": {
     "fileName": "Watchio-IPTV.apk",
-    "downloadUrl": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/download/v0.1.8/Watchio-IPTV.apk",
-    "sha256": "A0CC234C661BFEC3E06F9DAB7458F3F73EE7F2AE92ACD0A233BA1B298B525AB3"
+    "downloadUrl": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/download/v0.1.9/Watchio-IPTV.apk",
+    "sha256": "906D7B23876FC9254D1B5141AD1BCD6610BFEE588C3AB492ACD5DE77BDB43ED2"
   }
 }
