@@ -200,7 +200,6 @@ class AppContainer(context: Context) {
             clock = SystemWatchioClock,
             connectivityChecker = AndroidNetworkConnectivityChecker(appContext),
             refreshHours = settingsRepository.refreshHours,
-            refreshOnStart = settingsRepository.refreshOnStart,
             needsStartupRefresh = { contentSync.needsStartupRefresh(it) },
             automaticAllowed = { contentSync.canRefreshAutomatically(it) },
             playerStateFlow = playerManager.state,

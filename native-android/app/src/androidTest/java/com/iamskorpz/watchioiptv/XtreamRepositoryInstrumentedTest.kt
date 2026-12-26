@@ -328,9 +328,10 @@ class XtreamRepositoryInstrumentedTest {
         }
         val job = kotlinx.coroutines.SupervisorJob()
         val scope = kotlinx.coroutines.CoroutineScope(job + kotlinx.coroutines.Dispatchers.IO)
-        val prefs = WatchioSettingsRepository(PreferenceDataStoreFactory.create(scope = scope) {
+        val localStore = PreferenceDataStoreFactory.create(scope = scope) {
             java.io.File(folder, "state.preferences_pb")
-        })
+        }
+        val prefs = WatchioSettingsRepository(localStore)
         val db = Room.databaseBuilder(base, WatchioDatabase::class.java, "$name.db").build()
         try {
             val upgrade = args.getString("phase") == "upgrade"
@@ -350,10 +351,14 @@ class XtreamRepositoryInstrumentedTest {
                 override fun clearLastWorking() = Unit
             })
             val guideRequests = AtomicInteger()
+            val guideOffline = java.util.concurrent.atomic.AtomicBoolean()
+            val movieRequests = AtomicInteger()
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.path?.contains("action=get_vod_streams") == true) movieRequests.incrementAndGet()
                     if (request.path?.startsWith("/xmltv.php") == true) {
                         guideRequests.incrementAndGet()
+                        if (guideOffline.get()) return MockResponse().setResponseCode(503)
                         val format = java.text.SimpleDateFormat("yyyyMMddHHmmss Z", java.util.Locale.US)
                         val now = System.currentTimeMillis()
                         val start = format.format(java.util.Date(now - 60000))
@@ -400,6 +405,52 @@ class XtreamRepositoryInstrumentedTest {
             sync().prepare(id) { stages.add(it) }
             assertTrue(stages.single().ready)
             assertEquals(requests, server.requestCount)
+            if (!args.containsKey("phase")) {
+                val movie = com.iamskorpz.watchioiptv.domain.model.ContentType.Movie
+                prefs.setRefreshOnMobile(true)
+                prefs.setAutomaticContentRefreshEnabled(true)
+                prefs.setSectionRefreshEpochMs(id, movie, 1L)
+                prefs.setRefreshOnStart(false)
+                sync().prepare(id) { stages.add(it) }
+                assertEquals(requests, server.requestCount)
+                prefs.setRefreshOnStart(true)
+                val before = movieRequests.get()
+                val cold = sync()
+                cold.prepare(id) { stages.add(it) }
+                assertTrue(stages.last().ready)
+                assertEquals(before + 1, movieRequests.get())
+                assertTrue(!cold.needsStartupRefresh(id))
+                sync().prepare(id) { stages.add(it) }
+                assertEquals(before + 1, movieRequests.get())
+
+                val backup = com.iamskorpz.watchioiptv.feature.backup.WatchioBackupRepository(
+                    isolated, db, localStore, AndroidSecretStore(base, "$name-secrets"))
+                val bytes = backup.create("fixture backup".toCharArray(), includeCredentials = false)
+                val payload = backup.preview(bytes, "fixture backup".toCharArray()).first
+                val installed = base.packageManager.getPackageInfo(base.packageName, 0).lastUpdateTime
+                assertTrue(checkNotNull(payload.epgSources.single().lastSuccessAt) > installed)
+                assertTrue(checkNotNull(prefs.observeSectionRefreshEpochMs(id, movie).first()) > installed)
+                db.liveStreamDao().deleteByProvider(id.value)
+                db.vodDao().deleteByProvider(id.value)
+                db.seriesDao().deleteByProvider(id.value)
+                db.epgDao().deleteProgrammes(id.value)
+                backup.restore(payload)
+                assertNull(guide.latestSuccessForProvider(id.value))
+                assertEquals(0L, prefs.observeSectionRefreshEpochMs(id, movie).first())
+                guideOffline.set(true)
+                val restored = sync()
+                restored.prepare(id) { stages.add(it) }
+                assertTrue(stages.last().guideUnavailable && !stages.last().ready)
+                assertEquals(listOf(1, 1, 1), stages.last().counts)
+                assertTrue(restored.canRefreshAutomatically(id))
+                assertNull(guide.latestSuccessForProvider(id.value))
+                val imported = movieRequests.get()
+                guideOffline.set(false)
+                restored.prepare(id, retryGuide = true) { stages.add(it) }
+                assertTrue(stages.last().ready)
+                assertEquals(imported, movieRequests.get())
+                assertEquals(1, db.epgDao().programmeCount(id.value))
+            }
             state.writeText("${id.value}:${BuildConfig.VERSION_CODE}")
         } finally {
             job.cancelAndJoin()

@@ -19,7 +19,7 @@ sealed interface BootstrapDestination {
     data object NeedsXtreamLogin : BootstrapDestination
     data object DownloadsOnly : BootstrapDestination
     data class AccountBlocked(val message: String) : BootstrapDestination
-    data class ConnectionRequired(val message: String) : BootstrapDestination
+    data class ConnectionRequired(val message: String, val offerDownloads: Boolean = false) : BootstrapDestination
     data object Ready : BootstrapDestination
 }
 
@@ -79,7 +79,9 @@ class BootstrapViewModel(
                     when (val result = validateAccount(activeProviderId)) {
                         AccountValidationResult.Active -> BootstrapDestination.Ready
                         is AccountValidationResult.Blocked -> BootstrapDestination.AccountBlocked(result.message)
-                        is AccountValidationResult.Retryable -> BootstrapDestination.ConnectionRequired(result.message)
+                        is AccountValidationResult.Retryable -> BootstrapDestination.ConnectionRequired(
+                            result.message, result.connectivityFailure && hasPlayableDownloads(),
+                        )
                     }
                 }
                 onboardingComplete && hasPlayableDownloads() -> BootstrapDestination.DownloadsOnly

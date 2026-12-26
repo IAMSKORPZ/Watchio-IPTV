@@ -901,15 +901,21 @@ private fun ChannelRow(
             .fillMaxWidth()
             .padding(bottom = 6.dp)
             .onFocusChanged { if (it.isFocused) onChannelBrowsed(channel) }
+            .testTag("live-channel-card"),
+        // Keep the combined click focus target inside WatchioCard's focus observer.
+        interactionModifier = Modifier
             .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
                 onClick = { onChannel(channel) },
                 onLongClick = { onChannelOptions(channel) },
                 onLongClickLabel = "Channel Options",
-            )
-            .testTag("live-channel-card"),
-    ) {
+            ),
+    ) { focused ->
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth()
+                .then(if (selected && focused) Modifier.background(colors.selectedCardSurface) else Modifier)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

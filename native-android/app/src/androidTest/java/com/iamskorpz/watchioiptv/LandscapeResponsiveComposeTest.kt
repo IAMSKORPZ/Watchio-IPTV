@@ -14,6 +14,8 @@ import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
@@ -1418,8 +1420,9 @@ class LandscapeResponsiveComposeTest {
             )
         )
         var playbackSelections = 0
+        val theme = com.iamskorpz.watchioiptv.ui.theme.WatchioThemeDefinition.WatchioDefault
         setLandscapeKeyboardContent {
-            WatchioTheme {
+            WatchioTheme(appearance = theme.copy(id = "focus-fixture", colors = theme.colors.copy(selectedCardBackground = 0xFFFF3D9A))) {
                 LiveTvScreen(
                     uiState = state,
                     playerState = WatchioPlayerState.Playing(WatchioPlayerMetadata()),
@@ -1441,7 +1444,24 @@ class LandscapeResponsiveComposeTest {
         assertTrue("category row must be compact: $categoryHeight", categoryHeight <= 51.dp)
         assertTrue("channel row must be compact: $channelHeight", channelHeight <= 57.dp)
 
+        val first = composeRule.onAllNodesWithTag("live-channel-card", useUnmergedTree = true)[0]
         val second = composeRule.onAllNodesWithTag("live-channel-card", useUnmergedTree = true)[1]
+        val ring = com.iamskorpz.watchioiptv.ui.components.WatchioFocusVisualActiveKey
+        first.performSemanticsAction(SemanticsActions.RequestFocus)
+        first.assertIsFocused().assert(SemanticsMatcher.expectValue(ring, true))
+        first.performKeyInput { pressKey(Key.DirectionDown) }
+        second.assertIsFocused().assert(SemanticsMatcher.expectValue(ring, true))
+        first.assertIsNotFocused().assert(SemanticsMatcher.expectValue(ring, false))
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            assertWhiteEdges(second)
+            val selectedPixels = first.captureToImage().toPixelMap()
+            val pink = selectedPixels[selectedPixels.width * 3 / 4, selectedPixels.height / 2]
+            assertTrue("Playing row lost pink selection: $pink", pink.red > .9f && pink.green < .4f && pink.blue > .5f)
+        }
+        assertEquals(channelA.id, selected.id)
+        assertEquals(0, playbackSelections)
+        second.performKeyInput { pressKey(Key.DirectionUp) }
+        first.assertIsFocused().assert(SemanticsMatcher.expectValue(ring, true))
         second.performSemanticsAction(SemanticsActions.RequestFocus)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Programme B").assertIsDisplayed()
@@ -2853,6 +2873,24 @@ class LandscapeResponsiveComposeTest {
         }
     }
 
+    @androidx.annotation.RequiresApi(26)
+    private fun assertWhiteEdges(node: androidx.compose.ui.test.SemanticsNodeInteraction) {
+        val pixels = node.captureToImage().toPixelMap()
+        val w = pixels.width
+        val h = pixels.height
+        fun white(x: Int, y: Int) = pixels[x, y].let { it.red > .9f && it.green > .9f && it.blue > .9f }
+        for (end in listOf(false, true)) {
+            val horizontal = (0 until h / 4).count { d ->
+                (w / 4 until 3 * w / 4).all { x -> white(x, if (end) h - 1 - d else d) }
+            }
+            val vertical = (0 until w / 4).count { d ->
+                (h / 4 until 3 * h / 4).all { y -> white(if (end) w - 1 - d else d, y) }
+            }
+            assertTrue("Clipped focus: ${w}x$h end=$end horizontal=$horizontal vertical=$vertical " +
+                "midline=" + (0 until h).map { pixels[w / 2, it] }.distinct().take(8), horizontal >= 2 && vertical >= 2)
+        }
+    }
+
     private fun assertHomeRefreshTraversal(cardTag: String, refreshTag: String, refreshIndex: Int) {
         val refreshes = IntArray(3)
         setLandscapeKeyboardContent {
@@ -2900,6 +2938,7 @@ class LandscapeResponsiveComposeTest {
         val refresh = composeRule.onNodeWithTag(refreshTag, useUnmergedTree = true)
         card.performSemanticsAction(SemanticsActions.RequestFocus)
         card.assertIsFocused()
+        if (android.os.Build.VERSION.SDK_INT >= 26) assertWhiteEdges(card)
         card.performKeyInput { pressKey(Key.DirectionDown) }
         refresh.assertIsFocused()
         refresh.performKeyInput { pressKey(Key.DirectionCenter) }

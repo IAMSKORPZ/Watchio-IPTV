@@ -98,7 +98,6 @@ class CatalogAutoRefreshScheduler(
     private val maxRetryBackoffMs: Long = MAX_RETRY_BACKOFF_MS,
     private val maxRetryAfterMs: Long = MAX_RETRY_AFTER_MS,
     private val refreshHours: Flow<Int>? = null,
-    private val refreshOnStart: Flow<Boolean>? = null,
     private val needsStartupRefresh: (ProviderId) -> Boolean = { true },
     private val automaticAllowed: suspend (ProviderId) -> Boolean = { true },
 ) {
@@ -271,9 +270,8 @@ class CatalogAutoRefreshScheduler(
         val providerId = ProviderId(provider.id)
         val sectionRefreshAt = settingsRepository.observeSectionRefreshEpochMs(providerId, contentType).first()
             ?: provider.lastRefreshAtEpochMs
-        if (sectionRefreshAt == null || sectionRefreshAt <= 0L) return true
         val thresholdMs = refreshHours?.first()?.times(3_600_000L) ?: thresholdFor(contentType)
-        return nowEpochMs - sectionRefreshAt >= thresholdMs
+        return sectionDue(sectionRefreshAt, nowEpochMs, thresholdMs)
     }
 
     private fun thresholdFor(contentType: ContentType): Long = when (contentType) {
@@ -402,10 +400,9 @@ class CatalogAutoRefreshScheduler(
                 }
             }
 
-            val forceStartup = trigger == RefreshTrigger.AutomaticStartup &&
-                needsStartupRefresh(providerId) && refreshOnStart?.first() == true
+            if (trigger == RefreshTrigger.AutomaticStartup && !needsStartupRefresh(providerId)) return
             val staleSections = CANONICAL_SECTIONS.filter { section ->
-                forceStartup || isSectionStale(provider, section, now)
+                isSectionStale(provider, section, now)
             }
             if (staleSections.isEmpty()) {
                 clearDeferredState()

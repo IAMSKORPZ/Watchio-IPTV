@@ -86,15 +86,42 @@ class QuickLoginPairingTransportTest {
     }
 
     @Test
-    fun handshakeReadTimesOutAndClosesReceiver() {
+    fun stalledAndDisconnectedPeersLeaveSessionAvailableForOneValidSender() = runBlocking {
+        val received = java.util.concurrent.LinkedBlockingQueue<QuickLoginCredentials>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val errors = java.util.concurrent.LinkedBlockingQueue<String>()
+        val receiver = loopbackReceiver(scope, { received.add(it) }, { errors.add(it) }, ioTimeoutMs = 250)
+        try {
+            val invitation = receiver.start()
+            Socket(InetAddress.getLoopbackAddress(), invitation.port).use {
+                it.soTimeout = 2_000
+                assertEquals(-1, it.getInputStream().read())
+            }
+            Socket(InetAddress.getLoopbackAddress(), invitation.port).close()
+            QuickLoginSender.send(invitation, credentials, { true }, 2_000)
+            assertEquals(credentials, received.poll(2, TimeUnit.SECONDS))
+            assertTrue(runCatching { QuickLoginSender.send(invitation, credentials, { true }, 1_000) }.isFailure)
+            assertTrue(received.isEmpty() && errors.isEmpty())
+        } finally {
+            receiver.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun originalDeadlineExpiresEvenWithStalledClient() {
         val error = CountDownLatch(1)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val receiver = loopbackReceiver(scope, {}, { error.countDown() }, ioTimeoutMs = 100)
+        val clock = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val receiver = loopbackReceiver(scope, { throw AssertionError("Expired session accepted credentials") }, {
+            if (it.contains("expired")) error.countDown()
+        }, ioTimeoutMs = 100, now = clock::get)
 
         try {
             val invitation = receiver.start()
             Socket(InetAddress.getLoopbackAddress(), invitation.port).use {
-                assertTrue(error.await(1, TimeUnit.SECONDS))
+                clock.set(invitation.expiresAtEpochMs)
+                assertTrue(error.await(2, TimeUnit.SECONDS))
             }
         } finally {
             receiver.close()
@@ -128,6 +155,7 @@ class QuickLoginPairingTransportTest {
         onCredentials: (QuickLoginCredentials) -> Unit,
         onError: (String) -> Unit,
         ioTimeoutMs: Int = 1_000,
+        now: () -> Long = System::currentTimeMillis,
     ) = QuickLoginReceiver(
         scope = scope,
         onCredentials = onCredentials,
@@ -136,5 +164,6 @@ class QuickLoginPairingTransportTest {
         serverFactory = { ServerSocket(0, 50, InetAddress.getLoopbackAddress()) },
         isAllowedPeer = { true },
         ioTimeoutMs = ioTimeoutMs,
+        now = now,
     )
 }

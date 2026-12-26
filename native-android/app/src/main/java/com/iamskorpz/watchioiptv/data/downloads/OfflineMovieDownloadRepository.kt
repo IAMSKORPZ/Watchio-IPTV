@@ -42,6 +42,35 @@ interface OfflineDownloadsRepository {
     suspend fun reconcile()
 }
 
+// A failed read is not evidence that an index entry was removed.
+internal inline fun <T> downloadStorageOrNull(read: () -> T): T? = try {
+    read()
+} catch (_: java.io.IOException) {
+    null
+} catch (_: android.database.sqlite.SQLiteException) {
+    null
+} catch (_: SecurityException) {
+    null
+}
+
+internal inline fun retryDownloadStorage(release: () -> Unit, submit: () -> Boolean) {
+    // Index unavailable: retain the failed row for a subsequent retry.
+    var submitted = false
+    try {
+        submitted = downloadStorageOrNull(submit) == true
+    } finally {
+        if (!submitted) release()
+    }
+}
+
+internal inline fun <T : Any> finishDownloadRemoval(read: () -> T?, delete: () -> Unit, cleanup: (T) -> Unit) {
+    downloadStorageOrNull {
+        val record = read() ?: return@downloadStorageOrNull
+        delete()
+        cleanup(record)
+    }
+}
+
 @UnstableApi
 class OfflineMovieDownloadRepository(
     private val context: Context,
@@ -51,6 +80,7 @@ class OfflineMovieDownloadRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val enqueueMutex = Mutex()
     private val progressMutex = Mutex()
+    private val pendingRetries = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     override val downloads: Flow<List<OfflineDownloadEntity>> = dao.observeAll()
 
     val downloadManager: DownloadManager = DownloadManager(
@@ -72,14 +102,18 @@ class OfflineMovieDownloadRepository(
                 download: Download,
                 finalException: Exception?,
             ) {
+                pendingRetries.remove(download.request.id)
                 scope.launch { persistProgress(download, finalException) }
             }
 
             override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
+                pendingRetries.remove(download.request.id)
                 scope.launch {
                     progressMutex.withLock {
-                        val record = dao.findById(download.request.id)
-                        if (record != null) {
+                        finishDownloadRemoval(
+                            read = { dao.findById(download.request.id) },
+                            delete = { dao.delete(download.request.id) },
+                        ) { record ->
                             val directory = File(mediaStore.rootDirectory, "artwork")
                             listOf("poster", "backdrop", "thumbnail").forEach { kind ->
                                 if (runCatching { UUID.fromString(record.downloadId).toString() == record.downloadId }.getOrDefault(false)) {
@@ -87,7 +121,6 @@ class OfflineMovieDownloadRepository(
                                 }
                             }
                         }
-                        dao.delete(download.request.id)
                     }
                 }
             }
@@ -207,17 +240,28 @@ class OfflineMovieDownloadRepository(
     }
 
     override fun retry(downloadId: String) {
+        if (!pendingRetries.add(downloadId)) return
         scope.launch {
-            val failed = runCatching { downloadManager.downloadIndex.getDownload(downloadId) }.getOrNull()
-                ?: return@launch
-            if (failed.state != Download.STATE_FAILED) return@launch
-            mediaStore.resetInvalidPartial(downloadId)
-            withContext(Dispatchers.Main.immediate) {
-                val latest = downloadManager.downloadIndex.getDownload(downloadId)
-                if (latest?.state != Download.STATE_FAILED || latest.updateTimeMs != failed.updateTimeMs) return@withContext
-                downloadManager.setStopReason(downloadId, Download.STOP_REASON_NONE)
-                downloadManager.addDownload(failed.request)
-                downloadManager.resumeDownloads()
+            retryDownloadStorage(release = { pendingRetries.remove(downloadId) }) {
+                var submitted = false
+                progressMutex.withLock {
+                    if (dao.findById(downloadId)?.state != OfflineDownloadState.Failed.name) return@withLock
+                    val index = downloadManager.downloadIndex
+                    val failed = index.getDownload(downloadId) ?: return@withLock
+                    val damaged = failed.state == Download.STATE_COMPLETED &&
+                        !mediaStore.hasPublishedMedia(downloadId, failed.contentLength)
+                    if (!damaged && failed.state != Download.STATE_FAILED) return@withLock
+                    mediaStore.resetInvalidPartial(downloadId, invalidCompletion = damaged)
+                    val latest = index.getDownload(downloadId) ?: return@withLock
+                    if (latest.state != failed.state || latest.updateTimeMs != failed.updateTimeMs) return@withLock
+                    withContext(Dispatchers.Main.immediate) {
+                        if (downloadManager.currentDownloads.any { it.request.id == downloadId }) return@withContext
+                        downloadManager.addDownload(failed.request, Download.STOP_REASON_NONE)
+                        submitted = true
+                        downloadManager.resumeDownloads()
+                    }
+                }
+                submitted
             }
         }
     }
@@ -233,10 +277,7 @@ class OfflineMovieDownloadRepository(
     override suspend fun completedPlayback(downloadId: String, startPositionMs: Long): PlaybackMedia? =
         withContext(Dispatchers.IO) {
             val record = dao.findById(downloadId) ?: return@withContext null
-            val download = runCatching { downloadManager.downloadIndex.getDownload(downloadId) }.getOrNull()
-            if (download?.state != Download.STATE_COMPLETED || record.state != OfflineDownloadState.Completed.name ||
-                !mediaStore.hasPublishedMedia(downloadId, download.contentLength)
-            ) {
+            if (record.state != OfflineDownloadState.Completed.name || !verifiedMedia(downloadId)) {
                 return@withContext null
             }
             PlaybackMedia(
@@ -251,13 +292,16 @@ class OfflineMovieDownloadRepository(
         }
 
     override suspend fun hasPlayableDownloads(): Boolean = withContext(Dispatchers.IO) {
-        dao.getAll().asSequence()
+        downloadStorageOrNull { dao.getAll() }.orEmpty().asSequence()
             .filter { it.state == OfflineDownloadState.Completed.name }
-            .any { record ->
-                runCatching { downloadManager.downloadIndex.getDownload(record.downloadId) }
-                    .getOrNull()?.let { it.state == Download.STATE_COMPLETED && mediaStore.hasPublishedMedia(record.downloadId, it.contentLength) } == true
-            }
+            .any { verifiedMedia(it.downloadId) }
     }
+
+    private fun verifiedMedia(id: String) = downloadStorageOrNull {
+        downloadManager.downloadIndex.getDownload(id)?.let {
+            it.state == Download.STATE_COMPLETED && mediaStore.hasPublishedMedia(id, it.contentLength)
+        }
+    } == true
 
     override suspend fun reconcile() = withContext(Dispatchers.IO) {
         if (!withContext(Dispatchers.Main.immediate) { downloadManager.isInitialized }) return@withContext
@@ -272,22 +316,29 @@ class OfflineMovieDownloadRepository(
                     // The foreground Downloads screen can resume the queue later.
                 }
             }
-            dao.getAll().forEach { record ->
-                val download = downloadManager.downloadIndex.getDownload(record.downloadId)
-                if (download != null) {
-                    persistProgress(download, null)
-                } else if (record.state == OfflineDownloadState.Queued.name) {
-                    // Room may have committed before the service accepted the request.
-                    try {
-                        WatchioDownloadService.add(context, request(record.downloadId, record.mimeType))
-                    } catch (_: IllegalStateException) {
-                        // A foreground UI reconciliation can submit it again if Android blocks startup.
+            downloadStorageOrNull { dao.getAll() }.orEmpty().forEach { record ->
+                downloadStorageOrNull {
+                    val download = downloadManager.downloadIndex.getDownload(record.downloadId)
+                    if (download != null) {
+                        persistProgress(download, null)
+                    } else if (record.state == OfflineDownloadState.Queued.name) {
+                        // Room may have committed before the service accepted the request.
+                        try {
+                            WatchioDownloadService.add(context, request(record.downloadId, record.mimeType))
+                        } catch (_: IllegalStateException) {
+                            // A foreground UI reconciliation can submit it again if Android blocks startup.
+                        }
                     }
                 }
             }
         }
     }
-    private suspend fun persistProgress(observed: Download, exception: Exception?) = progressMutex.withLock {
+
+    private suspend fun persistProgress(observed: Download, exception: Exception?) {
+        downloadStorageOrNull { persistIndexedProgress(observed, exception) }
+    }
+
+    private suspend fun persistIndexedProgress(observed: Download, exception: Exception?) = progressMutex.withLock {
         val id = observed.request.id
         val active = withContext(Dispatchers.Main.immediate) {
             downloadManager.currentDownloads.firstOrNull { it.request.id == id }

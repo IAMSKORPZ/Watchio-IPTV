@@ -547,6 +547,9 @@ fun WatchioNativeApp(
                         message = (destination as BootstrapDestination.ConnectionRequired).message,
                         primaryLabel = "Retry",
                         onPrimary = bootstrapViewModel::retry,
+                        onDownloads = if ((destination as BootstrapDestination.ConnectionRequired).offerDownloads) {
+                            { navController.navigate("downloads?offlineOnly=true&verifiedOnly=true") { launchSingleTop = true } }
+                        } else null,
                         secondaryLabel = "Sign In Another Account",
                         onSecondary = {
                             navController.navigate("providers/xtream/add") {
@@ -594,8 +597,9 @@ fun WatchioNativeApp(
                 LaunchedEffect(state.providersLoaded, state.providerType, selected, attempt, useCache) {
                     if (state.providersLoaded && state.providerType == ProviderType.Xtream && selected != null) {
                         if (!useCache) {
+                            val retryGuide = preparation.guideUnavailable
                             preparation = Preparation()
-                            container.contentSync.prepare(selected) { preparation = it }
+                            container.contentSync.prepare(selected, retryGuide = retryGuide) { preparation = it }
                         }
                         if (preparation.ready || useCache) container.catalogAutoRefreshScheduler.onHomeReady(selected)
                     }
@@ -949,17 +953,21 @@ fun WatchioNativeApp(
                 )
             }
             composable(
-                route = "downloads?offlineOnly={offlineOnly}",
-                arguments = listOf(navArgument("offlineOnly") { type = NavType.BoolType; defaultValue = false }),
+                route = "downloads?offlineOnly={offlineOnly}&verifiedOnly={verifiedOnly}",
+                arguments = listOf(
+                    navArgument("offlineOnly") { type = NavType.BoolType; defaultValue = false },
+                    navArgument("verifiedOnly") { type = NavType.BoolType; defaultValue = false },
+                ),
             ) { backStackEntry ->
                 val offlineOnly = backStackEntry.arguments?.getBoolean("offlineOnly") == true
-                val downloadsViewModel: DownloadsViewModel = viewModel(factory = downloadsFactory(container))
+                val verifiedOnly = backStackEntry.arguments?.getBoolean("verifiedOnly") == true
+                val downloadsViewModel: DownloadsViewModel = viewModel(factory = downloadsFactory(container, verifiedOnly))
                 val state by downloadsViewModel.state.collectAsStateWithLifecycle()
                 DownloadsScreen(
                     state = state,
                     onBack = {
                         if (!downloadsViewModel.navigateBack()) {
-                            if (offlineOnly) navigateLoginAsRoot(navController) else navController.popBackStack()
+                            if (offlineOnly && !verifiedOnly) navigateLoginAsRoot(navController) else navController.popBackStack()
                         }
                     },
                     onCategory = downloadsViewModel::selectCategory,
@@ -1595,6 +1603,7 @@ private fun AccountAccessScreen(
     message: String,
     primaryLabel: String,
     onPrimary: () -> Unit,
+    onDownloads: (() -> Unit)? = null,
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
 ) {
@@ -1612,6 +1621,10 @@ private fun AccountAccessScreen(
         Text(message, color = colors.textSecondary)
         Spacer(Modifier.height(24.dp))
         WatchioButton(primaryLabel, onPrimary, modifier = Modifier.testTag("account-access-primary"))
+        if (onDownloads != null) {
+            Spacer(Modifier.height(12.dp))
+            WatchioButton("Watch downloads offline", onDownloads, modifier = Modifier.testTag("account-access-downloads"))
+        }
         if (secondaryLabel != null && onSecondary != null) {
             Spacer(Modifier.height(12.dp))
             WatchioButton(
@@ -2988,11 +3001,11 @@ private fun HomePrimaryCard(
     val colors = LocalWatchioColors.current
     val spacing = LocalWatchioSpacing.current
     val type = LocalWatchioTypography.current
-    val radii = LocalWatchioRadii.current
+    val controlShape = RoundedCornerShape(LocalWatchioAppearance.current.controls.cornerRadiusDp.dp)
     WatchioCard(
         modifier = modifier
             .focusProperties { down = refreshFocusRequester }
-            .shadow(10.dp, RoundedCornerShape(radii.lg)),
+            .shadow(10.dp, controlShape, clip = false),
         accent = action.accent,
         surfaceRole = WatchioSurfaceRole.Control,
         focusRequester = cardFocusRequester,
@@ -3265,11 +3278,11 @@ private fun moviesFactory(container: AppContainer): ViewModelProvider.Factory =
         }
     }
 
-private fun downloadsFactory(container: AppContainer): ViewModelProvider.Factory =
+private fun downloadsFactory(container: AppContainer, verifiedOnly: Boolean): ViewModelProvider.Factory =
     object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            DownloadsViewModel(container.offlineMovieDownloadRepository) as T
+            DownloadsViewModel(container.offlineMovieDownloadRepository, verifiedOnly) as T
     }
 
 private fun offlinePlaybackFactory(container: AppContainer): ViewModelProvider.Factory =
@@ -4231,7 +4244,11 @@ internal fun ContentPreparationScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("Watchio", color = colors.liveTvAccent, fontWeight = FontWeight.Bold)
-        Text(if (state.failed) "Couldn’t finish setup" else "Preparing your content", color = colors.textPrimary,
+        Text(when {
+            state.guideUnavailable -> "TV Guide unavailable"
+            state.failed -> "Couldn’t finish setup"
+            else -> "Preparing your content"
+        }, color = colors.textPrimary,
             style = LocalWatchioTypography.current.cardTitle)
         if (!state.failed) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(0.7f), color = colors.liveTvAccent)
         Text("${state.stage}  •  ${state.completed} of 5 steps complete", color = colors.textSecondary)
@@ -4240,9 +4257,11 @@ internal fun ContentPreparationScreen(
                 color = colors.textPrimary)
         }
         if (state.failed) {
-            Text("Check your connection and available storage. Saved content is still available.", color = colors.textSecondary)
+            Text(if (state.guideUnavailable) "Your catalogue is ready. Retry the guide or continue without updating it."
+                else "Check your connection and available storage. Saved content is still available.", color = colors.textSecondary)
             WatchioFocusableCard("Retry", focusRequester = first, onClick = retry)
-            if (state.cached) WatchioFocusableCard("Use cached content", onClick = cached)
+            if (state.guideUnavailable) WatchioFocusableCard("Continue", onClick = cached)
+            else if (state.cached) WatchioFocusableCard("Use cached content", onClick = cached)
             WatchioFocusableCard("Downloads", onClick = downloads)
             WatchioFocusableCard("Provider Management", onClick = providers)
             LaunchedEffect(Unit) { first.requestFocus() }

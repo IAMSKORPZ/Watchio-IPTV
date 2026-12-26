@@ -42,6 +42,35 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import retrofit2.HttpException
 import retrofit2.Retrofit
 
+internal suspend fun startupAccountRequest(request: suspend () -> XtreamPlayerInfoResponseDto): XtreamPlayerInfoResponseDto =
+    try {
+        request()
+    } catch (_: kotlinx.serialization.SerializationException) {
+        // Decoder errors can contain response fragments. Keep them out of endpoint diagnostics.
+        throw EndpointAttemptFailure.Unavailable(IllegalStateException("Invalid account response."))
+    } catch (failure: HttpException) {
+        if (failure.code() == 401 || failure.code() == 403) {
+            throw EndpointAttemptFailure.Account("This account cannot sign in. Please renew your subscription or use another account.")
+        }
+        throw EndpointAttemptFailure.Unavailable(failure)
+    }
+
+internal suspend fun readStartupCredentials(read: suspend () -> XtreamCredentials?): Result<XtreamCredentials?> =
+    try {
+        Result.success(read())
+    } catch (failure: Exception) {
+        when (failure) {
+            is CancellationException -> throw failure
+            is java.security.GeneralSecurityException, is java.security.ProviderException,
+            is SecurityException, is IOException, is IllegalStateException, is ClassCastException,
+            is IllegalArgumentException -> Result.failure(failure)
+            else -> throw failure
+        }
+    }
+
+internal fun Throwable?.isConnectionFailure() =
+    this is IOException || (this is HttpException && code() !in listOf(401, 403))
+
 enum class CatalogSyncState { Idle, Syncing, Ready, Failed }
 
 data class CatalogSyncKey(val providerId: ProviderId, val contentType: ContentType)
@@ -135,8 +164,10 @@ class XtreamRepository(
         if (!provider.enabled) {
             return@withContext AccountValidationResult.Blocked("This account is disabled. Sign in with another account.")
         }
-        val credentials = credentialStore.getXtreamCredentials(providerId.value)
-            ?: return@withContext AccountValidationResult.Blocked("Saved sign-in details are unavailable. Please sign in again.")
+        val credentials = readStartupCredentials { credentialStore.getXtreamCredentials(providerId.value) }
+            .getOrElse {
+                return@withContext AccountValidationResult.Retryable("Could not read saved sign-in details. Unlock your device and retry.")
+            } ?: return@withContext AccountValidationResult.Blocked("Saved sign-in details are unavailable. Please sign in again.")
 
         try {
             val auth = if (provider.id.startsWith(MANAGED_PROVIDER_PREFIX)) {
@@ -166,33 +197,28 @@ class XtreamRepository(
                 failure.reason,
             )
         } catch (failure: EndpointAttemptFailure.Unavailable) {
-            AccountValidationResult.Retryable("Watchio could not reach the provider. Check the connection and retry.")
+            AccountValidationResult.Retryable("Watchio could not reach the provider. Check the connection and retry.", failure.cause.isConnectionFailure())
         } catch (failure: HttpException) {
             if (failure.code() == 401 || failure.code() == 403) {
                 AccountValidationResult.Blocked("This account cannot sign in. Please renew your subscription or use another account.")
             } else {
-                AccountValidationResult.Retryable("Watchio could not verify this account. Check the connection and retry.")
+                AccountValidationResult.Retryable("Watchio could not verify this account. Check the connection and retry.", connectivityFailure = true)
             }
+        } catch (failure: CancellationException) {
+            throw failure
         } catch (failure: IOException) {
-            AccountValidationResult.Retryable("Watchio could not reach the provider. Check the connection and retry.")
+            AccountValidationResult.Retryable("Watchio could not reach the provider. Check the connection and retry.", connectivityFailure = true)
         } catch (failure: IllegalStateException) {
-            AccountValidationResult.Retryable("Watchio could not reach the provider. Check the connection and retry.")
+            AccountValidationResult.Retryable("Watchio could not reach the provider. Check the connection and retry.", failure.cause.isConnectionFailure())
         }
     }
 
     private suspend fun validateStartupEndpoint(serverUrl: String, username: String, password: String): XtreamAuthInfo {
         return try {
-            val auth = timedRequest("startup_account_validation") {
-                api(serverUrl).playerInfo(username, password)
+            val auth = startupAccountRequest {
+                timedRequest("startup_account_validation") { api(serverUrl).playerInfo(username, password) }
             }.toAuthInfo()
             requireAuthorizedAccount(auth)
-        } catch (failure: EndpointAttemptFailure) {
-            throw failure
-        } catch (failure: HttpException) {
-            if (failure.code() == 401 || failure.code() == 403) {
-                throw EndpointAttemptFailure.Account("This account cannot sign in. Please renew your subscription or use another account.")
-            }
-            throw EndpointAttemptFailure.Unavailable(failure)
         } catch (failure: IOException) {
             throw EndpointAttemptFailure.Unavailable(failure)
         }

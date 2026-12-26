@@ -74,6 +74,33 @@ class OfflineDownloadsEndToEndInstrumentedTest {
     }
 
     @Test
+    fun repairMissingAndTruncatedCompletedFixture() = runBlocking {
+        check(application.packageName == "com.iamskorpz.watchioiptv.uitest")
+        removeFixtureIfPresent()
+        assertTrue(repository.enqueue(candidate()) is EnqueueResult.Accepted)
+        val id = awaitRecord(120_000L) { it.state == OfflineDownloadState.Completed.name }.downloadId
+        val cache = repository.mediaStore.cache
+        val key = com.iamskorpz.watchioiptv.data.downloads.OfflineMediaStore.cacheKey(id)
+        for (missing in listOf(true, false)) {
+            val span = cache.getCachedSpans(key).first()
+            val file = checkNotNull(span.file)
+            if (missing) assertTrue(file.delete())
+            else java.io.RandomAccessFile(file, "rw").use { it.setLength(span.length / 2) }
+            repository.reconcile()
+            assertEquals(OfflineDownloadState.Failed.name, requireFixture().state)
+            assertNull(repository.completedPlayback(id))
+            repository.retry(id)
+            repository.retry(id)
+            val repaired = awaitRecord(120_000L) { it.state == OfflineDownloadState.Completed.name }
+            assertEquals(id, repaired.downloadId)
+            repository.reconcile()
+            assertNotNull(repository.completedPlayback(id))
+            assertEquals(EnqueueResult.AlreadyExists(id), repository.enqueue(candidate()))
+        }
+        removeFixtureIfPresent()
+    }
+
+    @Test
     fun step4_completedDownloadPlaysAndSeeksWithNoServer() = runBlocking {
         val completed = requireFixture()
         assertEquals(OfflineDownloadState.Completed.name, completed.state)

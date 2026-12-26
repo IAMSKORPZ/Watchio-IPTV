@@ -27,6 +27,26 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BootstrapViewModelTest {
+    @Test fun offlineOfferRequiresConnectivityFailureAndVerifiedMedia() = runTest(dispatcher) {
+        val provider = xtreamProvider()
+        for (playable in listOf(false, true)) {
+            val vm = BootstrapViewModel(
+                FakeProviderRepository(provider), completedSettings(provider.id),
+                validateAccount = { AccountValidationResult.Retryable("Offline", connectivityFailure = true) },
+                hasPlayableDownloads = { playable },
+            )
+            advanceUntilIdle()
+            assertEquals(BootstrapDestination.ConnectionRequired("Offline", playable), vm.destination.value)
+        }
+        val blocked = BootstrapViewModel(
+            FakeProviderRepository(provider), completedSettings(provider.id),
+            validateAccount = { AccountValidationResult.Blocked("Denied") },
+            hasPlayableDownloads = { error("Denied accounts must not probe downloads") },
+        )
+        advanceUntilIdle()
+        assertEquals(BootstrapDestination.AccountBlocked("Denied"), blocked.destination.value)
+    }
+
     private val dispatcher = StandardTestDispatcher()
 
     @Before

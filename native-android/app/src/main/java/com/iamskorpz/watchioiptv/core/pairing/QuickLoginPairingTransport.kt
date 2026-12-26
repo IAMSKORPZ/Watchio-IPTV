@@ -16,9 +16,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URL
-import java.util.concurrent.TimeUnit
 
-private val PairingTimeoutMs = TimeUnit.MINUTES.toMillis(2)
 private const val PairingIoTimeoutMs = 10_000
 private const val MaxEnvelopeBytes = 16_384
 private const val QuickLoginLogTag = "QuickLogin"
@@ -31,6 +29,7 @@ class QuickLoginReceiver(
     private val serverFactory: () -> ServerSocket = { ServerSocket(0) },
     private val isAllowedPeer: (InetAddress) -> Boolean = InetAddress::isLocalNetworkAddress,
     private val ioTimeoutMs: Int = PairingIoTimeoutMs,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private var socket: ServerSocket? = null
     private var receiverJob: Job? = null
@@ -42,11 +41,10 @@ class QuickLoginReceiver(
         val host = hostProvider() ?: throw IllegalStateException("Connect TV to Wi-Fi before using Quick Login.")
         val server = serverFactory()
         stage("receiver_socket_created")
-        server.soTimeout = PairingTimeoutMs.toInt()
         socket = server
         stage("receiver_socket_bound address=${server.inetAddress.hostAddress} port=${server.localPort}")
         stage("receiver_listening")
-        val session = QuickLoginSession.create(host, server.localPort, System.currentTimeMillis())
+        val session = QuickLoginSession.create(host, server.localPort, now())
         stage("qr_endpoint_created address=$host port=${server.localPort}")
         receiverJob = scope.launch(Dispatchers.IO) { accept(server, session) }
         return session.invitation
@@ -70,38 +68,51 @@ class QuickLoginReceiver(
     }
 
     private fun accept(server: ServerSocket, session: QuickLoginSession) {
+        fun remaining(): Int {
+            val left = session.invitation.expiresAtEpochMs - now()
+            if (left <= 0) throw SocketTimeoutException()
+            return left.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
         try {
             while (!server.isClosed) {
+                server.soTimeout = remaining()
                 stage("receiver_accept_waiting")
-                server.accept().use { client ->
-                    client.soTimeout = ioTimeoutMs
-                    stage("receiver_client_accepted address=${client.inetAddress.hostAddress}")
-                    stage("receiver_accept")
-                    if (!isAllowedPeer(client.inetAddress)) {
-                        client.respond(400)
-                        continue
-                    }
-                    val envelope = client.readEnvelope()
-                    if (envelope == null) {
-                        client.respond(400)
-                        continue
-                    }
-                    stage("receiver_decrypt")
-                    val credentials = runCatching { session.accept(envelope, System.currentTimeMillis()) }.getOrElse {
-                        client.respond(400)
-                        return@use
-                    }
-                    synchronized(this) {
-                        if (socket !== server) {
+                val peer = server.accept()
+                try {
+                    peer.use { client ->
+                        stage("receiver_client_accepted address=${client.inetAddress.hostAddress}")
+                        stage("receiver_accept")
+                        if (!isAllowedPeer(client.inetAddress)) {
                             client.respond(400)
-                            return
+                            continue
                         }
-                        client.respond(202)
-                        stage("response_sent")
-                        close("credentials_received")
-                        onCredentials(credentials)
+                        val envelope = client.readEnvelope { minOf(ioTimeoutMs, remaining()) }
+                        if (envelope == null) {
+                            client.respond(400)
+                            continue
+                        }
+                        stage("receiver_decrypt")
+                        remaining()
+                        val credentials = runCatching { session.accept(envelope, now()) }.getOrElse {
+                            client.respond(400)
+                            return@use
+                        }
+                        synchronized(this) {
+                            if (socket !== server) {
+                                client.respond(400)
+                                return
+                            }
+                            client.respond(202)
+                            stage("response_sent")
+                            close("credentials_received")
+                            onCredentials(credentials)
+                        }
+                        return
                     }
-                    return
+                } catch (failure: java.io.IOException) {
+                    // Only a pre-authentication peer failure is recoverable. Never reuse a consumed session.
+                    remaining()
+                    if (!session.isActive(now())) throw failure
                 }
             }
         } catch (error: SocketTimeoutException) {
@@ -187,8 +198,13 @@ private fun readHttpLine(input: java.io.InputStream): String? {
     }
 }
 
-private fun Socket.readEnvelope(): QuickLoginEnvelope? {
-    val input = java.io.BufferedInputStream(inputStream)
+private fun Socket.readEnvelope(timeout: () -> Int): QuickLoginEnvelope? {
+    val input = java.io.BufferedInputStream(object : java.io.FilterInputStream(inputStream) {
+        override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+            soTimeout = timeout()
+            return super.read(bytes, off, len)
+        }
+    })
     val request = readHttpLine(input) ?: return null
     if (request != "POST /pair HTTP/1.1") return null
     var contentLength = 0
