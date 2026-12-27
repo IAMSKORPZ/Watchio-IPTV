@@ -226,6 +226,7 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.iamskorpz.watchioiptv.ui.components.WatchioButton
 import com.iamskorpz.watchioiptv.ui.components.WatchioButtonVariant
+import com.iamskorpz.watchioiptv.ui.components.tvInputBounds
 import com.iamskorpz.watchioiptv.ui.components.WatchioCard
 import com.iamskorpz.watchioiptv.ui.components.WatchioSurfaceRole
 import com.iamskorpz.watchioiptv.ui.components.WatchioFocusableCard
@@ -547,6 +548,9 @@ fun WatchioNativeApp(
                         message = (destination as BootstrapDestination.ConnectionRequired).message,
                         primaryLabel = "Retry",
                         onPrimary = bootstrapViewModel::retry,
+                        onDownloads = if ((destination as BootstrapDestination.ConnectionRequired).offerDownloads) {
+                            { navController.navigate("downloads?offlineOnly=true&verifiedOnly=true") { launchSingleTop = true } }
+                        } else null,
                         secondaryLabel = "Sign In Another Account",
                         onSecondary = {
                             navController.navigate("providers/xtream/add") {
@@ -594,8 +598,9 @@ fun WatchioNativeApp(
                 LaunchedEffect(state.providersLoaded, state.providerType, selected, attempt, useCache) {
                     if (state.providersLoaded && state.providerType == ProviderType.Xtream && selected != null) {
                         if (!useCache) {
+                            val retryGuide = preparation.guideUnavailable
                             preparation = Preparation()
-                            container.contentSync.prepare(selected) { preparation = it }
+                            container.contentSync.prepare(selected, retryGuide = retryGuide) { preparation = it }
                         }
                         if (preparation.ready || useCache) container.catalogAutoRefreshScheduler.onHomeReady(selected)
                     }
@@ -799,6 +804,7 @@ fun WatchioNativeApp(
                     },
                     onBack = { navController.popBackStack() },
                     onRecent = searchViewModel::selectRecent,
+                    onSubmit = searchViewModel::recordCurrentQuery,
                     onRemoveRecent = searchViewModel::removeRecent,
                     onClearRecents = searchViewModel::clearRecents,
                 )
@@ -949,17 +955,21 @@ fun WatchioNativeApp(
                 )
             }
             composable(
-                route = "downloads?offlineOnly={offlineOnly}",
-                arguments = listOf(navArgument("offlineOnly") { type = NavType.BoolType; defaultValue = false }),
+                route = "downloads?offlineOnly={offlineOnly}&verifiedOnly={verifiedOnly}",
+                arguments = listOf(
+                    navArgument("offlineOnly") { type = NavType.BoolType; defaultValue = false },
+                    navArgument("verifiedOnly") { type = NavType.BoolType; defaultValue = false },
+                ),
             ) { backStackEntry ->
                 val offlineOnly = backStackEntry.arguments?.getBoolean("offlineOnly") == true
-                val downloadsViewModel: DownloadsViewModel = viewModel(factory = downloadsFactory(container))
+                val verifiedOnly = backStackEntry.arguments?.getBoolean("verifiedOnly") == true
+                val downloadsViewModel: DownloadsViewModel = viewModel(factory = downloadsFactory(container, verifiedOnly))
                 val state by downloadsViewModel.state.collectAsStateWithLifecycle()
                 DownloadsScreen(
                     state = state,
                     onBack = {
                         if (!downloadsViewModel.navigateBack()) {
-                            if (offlineOnly) navigateLoginAsRoot(navController) else navController.popBackStack()
+                            if (offlineOnly && !verifiedOnly) navigateLoginAsRoot(navController) else navController.popBackStack()
                         }
                     },
                     onCategory = downloadsViewModel::selectCategory,
@@ -1081,7 +1091,10 @@ fun WatchioNativeApp(
                     },
                 )
             }
-            composable("live") {
+            composable("live") { liveEntry ->
+                val returningFromPlayer = remember(liveEntry) {
+                    liveEntry.savedStateHandle.remove<Boolean>("restoreLiveRow") == true
+                }
                 val requestedChannel = pendingLiveChannel
                 val liveViewModel: LiveTvViewModel = viewModel(factory = liveTvFactory(container, requestedChannel))
                 val state by liveViewModel.combinedState.collectAsStateWithLifecycle()
@@ -1101,6 +1114,7 @@ fun WatchioNativeApp(
                     setHandler = { backgroundPlaybackHandler = it },
                 )
                 LiveTvScreen(
+                    returningFromPlayer = returningFromPlayer,
                     uiState = state.first,
                     playerState = state.second,
                     playerManager = container.playerManager,
@@ -1114,6 +1128,7 @@ fun WatchioNativeApp(
                     onRetry = liveViewModel::retry,
                     onRefreshEpg = liveViewModel::refreshEpg,
                     onFullscreen = {
+                        liveEntry.savedStateHandle["restoreLiveRow"] = true
                         navController.navigate("live/fullscreen?origin=live")
                     },
                     onBack = {
@@ -1202,6 +1217,9 @@ fun WatchioNativeApp(
             ) { backStackEntry ->
                 val initialCategoryId = backStackEntry.arguments?.getString("categoryId")
                 val guideViewModel: TvGuideViewModel = viewModel(factory = tvGuideFactory(container, initialCategoryId))
+                val returningChannel = remember(backStackEntry) {
+                    backStackEntry.savedStateHandle.remove<String>("guideReturnChannel")
+                }
                 val state by guideViewModel.state.collectAsStateWithLifecycle()
                 val playerState by container.playerManager.state.collectAsStateWithLifecycle()
                 TvGuideScreen(
@@ -1214,16 +1232,19 @@ fun WatchioNativeApp(
                     onRefresh = guideViewModel::refreshEpg,
                     onPreviewChannel = guideViewModel::previewChannel,
                     onChannel = guideViewModel::selectChannel,
+                    returningChannel = returningChannel,
                     onProgrammeFocused = guideViewModel::focusProgramme,
                     onProgramme = guideViewModel::selectProgramme,
                     onWatchLive = { channel, programme ->
                         guideViewModel.playProgramme(channel, programme) {
+                            backStackEntry.savedStateHandle["guideReturnChannel"] = channel.channelId
                             navController.navigate("live/fullscreen?origin=tv-guide")
                         }
                     },
                     onPlayLive = {
                         guideViewModel.playLive {
-                        navController.navigate("live/fullscreen?origin=tv-guide")
+                            backStackEntry.savedStateHandle["guideReturnChannel"] = state.selectedChannelId
+                            navController.navigate("live/fullscreen?origin=tv-guide")
                         }
                     },
                     onCloseDetails = guideViewModel::closeDetails,
@@ -1411,17 +1432,9 @@ fun WatchioNativeApp(
                 val appearanceViewModel: AppearanceViewModel = viewModel(factory = appearanceFactory(container))
                 val state by appearanceViewModel.state.collectAsStateWithLifecycle()
                 AppearanceScreen(
-                    state = state,
+                    library = state,
                     onBack = { navController.popBackStack() },
-                    onUpdate = appearanceViewModel::update,
                     onSelect = appearanceViewModel::select,
-                    onApply = appearanceViewModel::apply,
-                    onDiscard = appearanceViewModel::discard,
-                    onResetSection = appearanceViewModel::resetSection,
-                    onResetAll = appearanceViewModel::resetAll,
-                    onDuplicate = appearanceViewModel::duplicate,
-                    onRename = appearanceViewModel::rename,
-                    onDelete = appearanceViewModel::delete,
                 )
             }
             composable("settings/input-mode") {
@@ -1595,6 +1608,7 @@ private fun AccountAccessScreen(
     message: String,
     primaryLabel: String,
     onPrimary: () -> Unit,
+    onDownloads: (() -> Unit)? = null,
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
 ) {
@@ -1612,6 +1626,10 @@ private fun AccountAccessScreen(
         Text(message, color = colors.textSecondary)
         Spacer(Modifier.height(24.dp))
         WatchioButton(primaryLabel, onPrimary, modifier = Modifier.testTag("account-access-primary"))
+        if (onDownloads != null) {
+            Spacer(Modifier.height(12.dp))
+            WatchioButton("Watch downloads offline", onDownloads, modifier = Modifier.testTag("account-access-downloads"))
+        }
         if (secondaryLabel != null && onSecondary != null) {
             Spacer(Modifier.height(12.dp))
             WatchioButton(
@@ -2223,7 +2241,7 @@ internal fun XtreamProviderScreen(
                     keyboardActions = KeyboardActions(onNext = { usernameFocus.requestFocus() }),
                     colors = textFieldColors,
                     shape = RoundedCornerShape(radii.md),
-                    modifier = Modifier.fillMaxWidth().height(56.dp).trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { down = usernameFocus }.tvVerticalFocus(down = usernameFocus).focusRequester(firstFocus).bringIntoViewOnFocus().testTag("xtream-provider-name"),
+                    modifier = tvInputBounds().fillMaxWidth().height(56.dp).trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { down = usernameFocus }.tvVerticalFocus(down = usernameFocus).focusRequester(firstFocus).bringIntoViewOnFocus().testTag("xtream-provider-name"),
                 )
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
@@ -2235,7 +2253,7 @@ internal fun XtreamProviderScreen(
                     keyboardActions = KeyboardActions(onNext = { passwordFocus.requestFocus() }),
                     colors = textFieldColors,
                     shape = RoundedCornerShape(radii.md),
-                    modifier = Modifier.fillMaxWidth().height(56.dp).trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { up = firstFocus; down = passwordFocus }.tvVerticalFocus(up = firstFocus, down = passwordFocus).focusRequester(usernameFocus).bringIntoViewOnFocus().testTag("xtream-username"),
+                    modifier = tvInputBounds().fillMaxWidth().height(56.dp).trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { up = firstFocus; down = passwordFocus }.tvVerticalFocus(up = firstFocus, down = passwordFocus).focusRequester(usernameFocus).bringIntoViewOnFocus().testTag("xtream-username"),
                 )
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
@@ -2253,7 +2271,7 @@ internal fun XtreamProviderScreen(
                     }),
                     colors = textFieldColors,
                     shape = RoundedCornerShape(radii.md),
-                    modifier = Modifier.fillMaxWidth().height(56.dp).trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { up = usernameFocus; down = connectFocus }.tvVerticalFocus(up = usernameFocus, down = connectFocus, downBringIntoView = connectBringIntoView, scope = formScope).focusRequester(passwordFocus).bringIntoViewOnFocus().testTag("xtream-password"),
+                    modifier = tvInputBounds().fillMaxWidth().height(56.dp).trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { up = usernameFocus; down = connectFocus }.tvVerticalFocus(up = usernameFocus, down = connectFocus, downBringIntoView = connectBringIntoView, scope = formScope).focusRequester(passwordFocus).bringIntoViewOnFocus().testTag("xtream-password"),
                 )
                 state.errorMessage?.let {
                     Spacer(Modifier.height(10.dp))
@@ -2988,11 +3006,11 @@ private fun HomePrimaryCard(
     val colors = LocalWatchioColors.current
     val spacing = LocalWatchioSpacing.current
     val type = LocalWatchioTypography.current
-    val radii = LocalWatchioRadii.current
+    val controlShape = RoundedCornerShape(LocalWatchioAppearance.current.controls.cornerRadiusDp.dp)
     WatchioCard(
         modifier = modifier
             .focusProperties { down = refreshFocusRequester }
-            .shadow(10.dp, RoundedCornerShape(radii.lg)),
+            .shadow(10.dp, controlShape, clip = false),
         accent = action.accent,
         surfaceRole = WatchioSurfaceRole.Control,
         focusRequester = cardFocusRequester,
@@ -3265,11 +3283,11 @@ private fun moviesFactory(container: AppContainer): ViewModelProvider.Factory =
         }
     }
 
-private fun downloadsFactory(container: AppContainer): ViewModelProvider.Factory =
+private fun downloadsFactory(container: AppContainer, verifiedOnly: Boolean): ViewModelProvider.Factory =
     object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            DownloadsViewModel(container.offlineMovieDownloadRepository) as T
+            DownloadsViewModel(container.offlineMovieDownloadRepository, verifiedOnly) as T
     }
 
 private fun offlinePlaybackFactory(container: AppContainer): ViewModelProvider.Factory =
@@ -3386,8 +3404,10 @@ private fun SettingsRootScreen(
 ) {
     val colors = LocalWatchioColors.current
     val spacing = LocalWatchioSpacing.current
-    val firstFocus = remember { FocusRequester() }
-    val categories = remember(colors) {
+    var group by rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
+    var rootTarget by rememberSaveable { mutableStateOf("") }
+    var panelTarget by rememberSaveable { mutableStateOf("") }
+    val panels = remember(colors) {
         listOf(
             SettingsCategory("Provider Management", "Manage IPTV providers", WatchioIconKind.Provider, WatchioIconKind.Provider.identityColor(), onProviderManagement, "settings-provider-management"),
             SettingsCategory("Account Information", "View your account details", WatchioIconKind.Account, WatchioIconKind.Account.identityColor(), onAccount, "settings-account-information"),
@@ -3404,32 +3424,55 @@ private fun SettingsRootScreen(
             SettingsCategory("Check for Updates", "Check for a newer Watchio version", WatchioIconKind.Updates, WatchioIconKind.Updates.identityColor(), onUpdates, "settings-check-updates"),
         )
     }
-    BackHandler(onBack = onBack)
-    LaunchedEffect(Unit) { firstFocus.requestFocus() }
+    val byTag = panels.associateBy { it.testTag }
+    val page = group
+    val categories = page?.tags?.map(byTag::getValue) ?: SettingsGroup.entries.map { section ->
+        val first = byTag.getValue(section.tags.first())
+        if (section == SettingsGroup.Parental) first else first.copy(
+            title = section.label,
+            subtitle = section.summary,
+            testTag = "settings-group-${section.name.lowercase()}",
+            onClick = { panelTarget = ""; group = section },
+        )
+    }
+    val back = { if (page == null) onBack() else group = null }
+    BackHandler(onBack = back)
     Box(Modifier.fillMaxSize().testTag("settings-root")) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 34.dp, vertical = 24.dp),
         ) {
-            SettingsHeader(title = "SETTINGS", onBack = onBack)
+            SettingsHeader(title = page?.label?.uppercase() ?: "SETTINGS", onBack = back)
             Spacer(Modifier.height(spacing.md))
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag("settings-category-grid"),
-                horizontalArrangement = Arrangement.spacedBy(spacing.lg),
-                verticalArrangement = Arrangement.spacedBy(spacing.lg),
-            ) {
-                items(categories) { category ->
-                    SettingsCategoryCard(
-                        category = category,
-                        modifier = Modifier
-                            .height(148.dp)
-                            .then(if (category == categories.first()) Modifier.focusRequester(firstFocus) else Modifier),
-                    )
+            androidx.compose.runtime.key(page) {
+                val target = remember { if (page == null) rootTarget else panelTarget }
+                val index = categories.indexOfFirst { it.testTag == target }.coerceAtLeast(0)
+                val focus = remember { FocusRequester() }
+                val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+                val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                LaunchedEffect(Unit) {
+                    if (grid.layoutInfo.visibleItemsInfo.none { it.index == index }) grid.scrollToItem(index)
+                    focus.requestFocus()
+                }
+                LazyVerticalGrid(
+                    state = grid,
+                    columns = GridCells.Fixed(when { width >= 800 -> 3; width >= 560 -> 2; else -> 1 }),
+                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("settings-category-grid"),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(spacing.lg),
+                ) {
+                    items(categories, key = { it.testTag }) { category ->
+                        SettingsCategoryCard(
+                            category = category.copy(onClick = {
+                                if (page == null) rootTarget = category.testTag else panelTarget = category.testTag
+                                category.onClick()
+                            }),
+                            modifier = Modifier.height(148.dp).then(
+                                if (category == categories[index]) Modifier.focusRequester(focus) else Modifier,
+                            ),
+                        )
+                    }
                 }
             }
             Text(
@@ -4231,7 +4274,11 @@ internal fun ContentPreparationScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("Watchio", color = colors.liveTvAccent, fontWeight = FontWeight.Bold)
-        Text(if (state.failed) "Couldn’t finish setup" else "Preparing your content", color = colors.textPrimary,
+        Text(when {
+            state.guideUnavailable -> "TV Guide unavailable"
+            state.failed -> "Couldn’t finish setup"
+            else -> "Preparing your content"
+        }, color = colors.textPrimary,
             style = LocalWatchioTypography.current.cardTitle)
         if (!state.failed) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(0.7f), color = colors.liveTvAccent)
         Text("${state.stage}  •  ${state.completed} of 5 steps complete", color = colors.textSecondary)
@@ -4240,9 +4287,11 @@ internal fun ContentPreparationScreen(
                 color = colors.textPrimary)
         }
         if (state.failed) {
-            Text("Check your connection and available storage. Saved content is still available.", color = colors.textSecondary)
+            Text(if (state.guideUnavailable) "Your catalogue is ready. Retry the guide or continue without updating it."
+                else "Check your connection and available storage. Saved content is still available.", color = colors.textSecondary)
             WatchioFocusableCard("Retry", focusRequester = first, onClick = retry)
-            if (state.cached) WatchioFocusableCard("Use cached content", onClick = cached)
+            if (state.guideUnavailable) WatchioFocusableCard("Continue", onClick = cached)
+            else if (state.cached) WatchioFocusableCard("Use cached content", onClick = cached)
             WatchioFocusableCard("Downloads", onClick = downloads)
             WatchioFocusableCard("Provider Management", onClick = providers)
             LaunchedEffect(Unit) { first.requestFocus() }
@@ -4292,6 +4341,16 @@ private fun ContentUpdateOptions(container: AppContainer) {
         if (current != null) Text(if (current.failed) "Update failed at ${current.stage}. Try again." else current.stage,
             color = colors.textSecondary)
     }
+}
+
+internal enum class SettingsGroup(val label: String, val summary: String, vararg val tags: String) {
+    Accounts("Accounts", "Providers, account and Quick Login",
+        "settings-provider-management", "settings-account-information", "settings-quick-login"),
+    Playback("Playback", "Player and stream format", "settings-player-settings", "settings-stream-format"),
+    Content("Content", "EPG, updates and sports", "settings-epg-settings", "settings-content-updates", "settings-football-data"),
+    Preferences("Preferences", "Input and appearance", "settings-input-mode", "settings-appearance"),
+    Parental("Parental Controls", "Restrict content and settings", "settings-parental-controls"),
+    System("System", "Backup and app updates", "settings-backup-restore", "settings-check-updates"),
 }
 
 private data class SettingsCategory(

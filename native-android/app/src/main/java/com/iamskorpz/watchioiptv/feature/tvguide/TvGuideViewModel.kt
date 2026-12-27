@@ -120,6 +120,9 @@ class TvGuideViewModel(
 
     fun selectCategory(category: LiveTvCategory) {
         selectedCategoryId = category.id
+        mutableState.value = mutableState.value.copy(
+            loading = true, channels = emptyList(), selectedChannelId = null, selectedProgrammeId = null,
+        )
         val now = clock.nowEpochMs()
         load(activeProviderId, mutableState.value.window, now)
     }
@@ -203,6 +206,7 @@ class TvGuideViewModel(
                     previewChannelId = channel.channelId
                     mutableState.value = mutableState.value.copy(previewChannelId = previewChannelId)
                 }
+                focusProgramme(channel, programme)
                 onStarted()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -211,7 +215,8 @@ class TvGuideViewModel(
             }
         }
     }
-    private fun load(providerId: ProviderId?, window: WatchioGuideWindow, nowEpochMs: Long) {
+    private fun load(providerId: ProviderId?, requested: WatchioGuideWindow, nowEpochMs: Long) {
+        val window = TvGuideTimeline.windowForDay(requested.day, nowEpochMs)
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             if (providerId == null) {

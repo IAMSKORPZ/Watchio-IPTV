@@ -76,6 +76,7 @@ fun GlobalSearchScreen(
     onResult: (WatchioSearchResult) -> Unit,
     onBack: () -> Unit,
     onRecent: (String) -> Unit = onQuery,
+    onSubmit: () -> Unit = {},
     onRemoveRecent: (String) -> Unit = {},
     onClearRecents: () -> Unit = {},
 ) {
@@ -150,6 +151,7 @@ fun GlobalSearchScreen(
                         onValueChange = onQuery,
                         label = "Search Live TV, Movies, and Series",
                         testTag = "global-search-field",
+                        onSubmit = onSubmit,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(56.dp),

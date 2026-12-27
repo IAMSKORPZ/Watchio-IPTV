@@ -44,17 +44,28 @@ class SettingsMenuComposeTest {
         composeRule.onNodeWithTag("settings-branding").assertIsDisplayed()
         composeRule.onNodeWithTag("settings-clock").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("settings-back").fetchSemanticsNodes().isEmpty())
+        openGroup("accounts")
         composeRule.onNodeWithTag("settings-provider-management").assertHasClickAction()
         composeRule.onNodeWithText("Provider Management").assertIsDisplayed()
         composeRule.onNodeWithText("Account Information").assertIsDisplayed()
         scrollSettingsCard("settings-quick-login")
+        leaveGroup("accounts")
+        openGroup("playback")
         composeRule.onNodeWithText("Player Settings").assertIsDisplayed()
+        leaveGroup("playback")
+        openGroup("content")
         composeRule.onNodeWithText("EPG Settings").assertIsDisplayed()
         scrollSettingsCard("settings-football-data")
+        leaveGroup("content")
         scrollSettingsCard("settings-parental-controls")
+        openGroup("playback")
         scrollSettingsCard("settings-stream-format")
+        leaveGroup("playback")
+        openGroup("preferences")
         scrollSettingsCard("settings-input-mode")
         scrollSettingsCard("settings-appearance")
+        leaveGroup("preferences")
+        openGroup("system")
         scrollSettingsCard("settings-backup-restore")
         scrollSettingsCard("settings-check-updates")
         assertTrue(composeRule.onAllNodes(hasText("My List")).fetchSemanticsNodes().isEmpty())
@@ -65,6 +76,7 @@ class SettingsMenuComposeTest {
     fun sportsSettingsUsesSimpleLandingAndDedicatedProviderPages() {
         openSettingsOrSkip()
         if (composeRule.onAllNodesWithTag("settings-root").fetchSemanticsNodes().isEmpty()) return
+        openGroup("content")
         scrollSettingsCard("settings-football-data")
         composeRule.onNodeWithTag("settings-football-data").performClick()
         composeRule.waitUntilAtLeastOneExists(hasText("SPORTS SETTINGS"), 5_000)
@@ -92,7 +104,7 @@ class SettingsMenuComposeTest {
         pressBack()
         composeRule.waitUntilAtLeastOneExists(hasText("SPORTS SETTINGS"), 5_000)
         pressBack()
-        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        leaveGroup("content")
     }
 
     @Test
@@ -101,6 +113,7 @@ class SettingsMenuComposeTest {
         openSettingsOrSkip()
         if (composeRule.onAllNodesWithTag("settings-root").fetchSemanticsNodes().isEmpty()) return
 
+        openGroup("accounts")
         composeRule.onNodeWithText("Account Information").performClick()
         composeRule.waitUntilAtLeastOneExists(hasText("ACCOUNT INFORMATION"), 5_000)
         assertSingleSettingsBack()
@@ -112,16 +125,18 @@ class SettingsMenuComposeTest {
         assertTrue(composeRule.onAllNodes(hasText("Coming in next Settings phase.")).fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodes(hasText("password")).fetchSemanticsNodes().isEmpty())
         pressBack()
-        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        leaveGroup("accounts")
 
         openSettingsDestination("Player Settings", "PLAYER SETTINGS")
+        openGroup("preferences")
         scrollSettingsCard("settings-appearance")
         composeRule.onNodeWithTag("settings-appearance").performClick()
-        composeRule.waitUntilAtLeastOneExists(hasText("APPEARANCE"), 5_000)
+        composeRule.waitUntilAtLeastOneExists(hasTestTag("appearance-screen"), 5_000)
         composeRule.onNodeWithTag("appearance-back").assertIsDisplayed()
         pressBack()
-        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        leaveGroup("preferences")
 
+        openGroup("content")
         scrollSettingsCard("settings-epg-settings")
         composeRule.onNodeWithTag("settings-epg-settings").performClick()
         composeRule.waitUntilAtLeastOneExists(hasText("EPG SETTINGS"), 5_000)
@@ -130,12 +145,13 @@ class SettingsMenuComposeTest {
         composeRule.onNodeWithTag("automatic-content-refresh-on").assertIsDisplayed()
         composeRule.onNodeWithTag("automatic-content-refresh-off").assertIsDisplayed()
         pressBack()
-        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        leaveGroup("content")
 
         openSettingsDestination("Parental Controls", "PARENTAL CONTROLS")
         openSettingsDestination("Stream Format", "STREAM FORMAT")
         openSettingsDestination("Input Mode", "INPUT MODE")
         openSettingsDestination("Backup & Restore", "BACKUP & RESTORE")
+        openGroup("system")
         scrollSettingsCard("settings-check-updates")
         composeRule.onNodeWithTag("settings-check-updates").performClick()
         composeRule.waitUntilAtLeastOneExists(hasText("UPDATES"), 5_000)
@@ -143,7 +159,7 @@ class SettingsMenuComposeTest {
         composeRule.onNodeWithText("Current Version").assertIsDisplayed()
         composeRule.onNodeWithTag("updates-check").assertIsDisplayed()
         pressBack()
-        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        leaveGroup("system")
     }
 
     @Test
@@ -169,6 +185,7 @@ class SettingsMenuComposeTest {
             openSettingsOrSkip()
             if (composeRule.onAllNodesWithTag("settings-root").fetchSemanticsNodes().isEmpty()) return
 
+            openGroup("accounts")
             composeRule.onNodeWithTag("settings-quick-login").performScrollTo().performClick()
             composeRule.waitUntilAtLeastOneExists(hasText("QUICK LOGIN"), 5_000)
             composeRule.waitUntil(5_000) {
@@ -186,6 +203,7 @@ class SettingsMenuComposeTest {
         openSettingsOrSkip()
         if (composeRule.onAllNodesWithTag("settings-root").fetchSemanticsNodes().isEmpty()) return
 
+        openGroup("playback")
         composeRule.onNodeWithText("Player Settings").performClick()
         composeRule.waitUntilAtLeastOneExists(hasText("PLAYER SETTINGS"), 5_000)
 
@@ -203,7 +221,7 @@ class SettingsMenuComposeTest {
         assertTrue(composeRule.onAllNodes(hasText("Playback and video settings will be expanded in a later phase.")).fetchSemanticsNodes().isEmpty())
 
         pressBack()
-        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        composeRule.waitUntilAtLeastOneExists(hasText("PLAYBACK"), 5_000)
     }
 
     @Test
@@ -241,7 +259,7 @@ class SettingsMenuComposeTest {
         composeRule.onNodeWithTag("player-scaling-fill").assertIsNotSelected()
 
         pressBack()
-        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        composeRule.waitUntilAtLeastOneExists(hasText("PLAYBACK"), 5_000)
         composeRule.onNodeWithText("Player Settings").performClick()
         composeRule.waitUntilAtLeastOneExists(hasText("PLAYER SETTINGS"), 5_000)
 
@@ -280,11 +298,19 @@ class SettingsMenuComposeTest {
             "Backup & Restore" -> "settings-backup-restore"
             else -> error("Missing settings tag for $cardTitle")
         }
+        val group = when (cardTitle) {
+            "Player Settings", "Stream Format" -> "playback"
+            "Input Mode" -> "preferences"
+            "Backup & Restore" -> "system"
+            else -> null
+        }
+        if (group != null) openGroup(group)
         scrollSettingsCard(tag)
         composeRule.onNodeWithTag(tag).performClick()
         composeRule.waitUntilAtLeastOneExists(hasText(pageTitle), 5_000)
         assertSingleSettingsBack()
         pressBack()
+        if (group != null) leaveGroup(group)
         composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
     }
 
@@ -292,6 +318,7 @@ class SettingsMenuComposeTest {
     private fun openPlayerSettingsOrSkip() {
         openSettingsOrSkip()
         if (composeRule.onAllNodesWithTag("settings-root").fetchSemanticsNodes().isEmpty()) return
+        openGroup("playback")
         composeRule.onNodeWithText("Player Settings").performClick()
         composeRule.waitUntilAtLeastOneExists(hasText("PLAYER SETTINGS"), 5_000)
     }
@@ -299,6 +326,22 @@ class SettingsMenuComposeTest {
     private fun assertSingleSettingsBack() {
         composeRule.onNodeWithTag("settings-back-icon").assertIsDisplayed()
         assertTrue(composeRule.onAllNodes(hasText("Back")).fetchSemanticsNodes().isEmpty())
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun openGroup(group: String) {
+        val tag = "settings-group-$group"
+        scrollSettingsCard(tag)
+        composeRule.onNodeWithTag(tag).performClick()
+        composeRule.waitUntilAtLeastOneExists(hasText(group.uppercase()), 5_000)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun leaveGroup(group: String) {
+        composeRule.waitUntilAtLeastOneExists(hasText(group.uppercase()), 5_000)
+        pressBack()
+        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        composeRule.onNodeWithTag("settings-group-$group").assertIsDisplayed()
     }
 
     private fun scrollSettingsCard(tag: String) {

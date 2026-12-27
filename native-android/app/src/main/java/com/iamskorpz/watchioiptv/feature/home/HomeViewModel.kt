@@ -9,6 +9,9 @@ import com.iamskorpz.watchioiptv.data.refresh.RefreshTrigger
 import com.iamskorpz.watchioiptv.data.refresh.getOrThrow
 import com.iamskorpz.watchioiptv.data.xtream.WatchioEndpointManager
 import com.iamskorpz.watchioiptv.data.xtream.ProviderConnectivity
+import kotlinx.coroutines.ensureActive
+import com.iamskorpz.watchioiptv.data.xtream.ProviderAuthentication
+import com.iamskorpz.watchioiptv.data.xtream.AccountValidationResult
 import com.iamskorpz.watchioiptv.data.xtream.XtreamRepository
 import com.iamskorpz.watchioiptv.domain.model.ContentType
 import com.iamskorpz.watchioiptv.domain.model.ProviderType
@@ -65,6 +68,7 @@ class HomeViewModel(
     private val catalogRefreshCoordinator: CatalogRefreshCoordinator? = null,
 ) : ViewModel() {
     private val refreshStatus = MutableStateFlow(HomeRefreshStatus())
+    private val accountCheck = MutableStateFlow<Pair<ProviderId, String>?>(null)
     private val refreshJobs = mutableMapOf<ContentType, Job>()
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -73,8 +77,9 @@ class HomeViewModel(
         settingsRepository.selectedProviderId,
         refreshStatus,
         endpointManager.activeEndpoint,
-        endpointManager.health,
-    ) { providers, selectedProviderId, refresh, activeEndpoint, health ->
+        combine(endpointManager.health, accountCheck) { health, check -> health to check },
+    ) { providers, selectedProviderId, refresh, activeEndpoint, status ->
+        val (health, check) = status
         val selected = selectedProviderId?.let { id -> providers.firstOrNull { it.id == id && it.enabled && it.type == ProviderType.Xtream } }
             ?: providers.firstOrNull { it.enabled && it.type == ProviderType.Xtream }
         val xtreamCounts = if (selected?.type == ProviderType.Xtream) xtreamRepository.counts(selected.id) else null
@@ -103,11 +108,14 @@ class HomeViewModel(
             activeServerLabel = activeEndpoint?.takeIf {
                 selected?.id?.value?.startsWith(MANAGED_PROVIDER_PREFIX) == true && it.url == selected.serverUrl
             }?.let { managedServerLabel(it.id) },
-            activeServerOnline = health.connectivity != ProviderConnectivity.TemporarilyUnavailable,
-            activeServerStatus = when (health.connectivity) {
-                ProviderConnectivity.NotChecked -> "Not checked"
-                ProviderConnectivity.Connected -> "Connected"
-                ProviderConnectivity.TemporarilyUnavailable -> "Connection issue"
+            activeServerOnline = check?.first == selected?.id && check?.second == "Connected" &&
+                health.connectivity == ProviderConnectivity.Connected && health.authentication == ProviderAuthentication.Verified,
+            activeServerStatus = when {
+                check == null || check.first != selected?.id -> "Checking"
+                check.second != "Connected" -> check.second
+                health.connectivity == ProviderConnectivity.Connected &&
+                    health.authentication == ProviderAuthentication.Verified -> "Connected"
+                else -> "Unavailable"
             },
         )
     }.flatMapLatest { home ->
@@ -138,8 +146,18 @@ class HomeViewModel(
                     ?: providers.firstOrNull { it.enabled }
             }.distinctUntilChanged { old, new -> old?.id == new?.id && old?.serverUrl == new?.serverUrl }
                 .collectLatest { provider ->
-                    if (provider?.id?.value?.startsWith(MANAGED_PROVIDER_PREFIX) == true) endpointManager.restoreActive(provider.serverUrl)
-                    else endpointManager.clearActive()
+                    accountCheck.value = null
+                    if (provider?.id?.value?.startsWith(MANAGED_PROVIDER_PREFIX) == true) {
+                        val health = endpointManager.health.value
+                        val verified = health.validatedProvider == provider.id.value &&
+                            endpointManager.activeEndpoint.value?.url == provider.serverUrl &&
+                            health.authentication == ProviderAuthentication.Verified &&
+                            health.connectivity == ProviderConnectivity.Connected
+                        if (!verified) endpointManager.restoreActive(provider.serverUrl)
+                        val connected = verified || xtreamRepository.validateAccount(provider.id) == AccountValidationResult.Active
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        accountCheck.value = provider.id to if (connected) "Connected" else "Unavailable"
+                    } else endpointManager.clearActive()
                 }
         }
     }
@@ -222,5 +240,7 @@ internal fun managedServerLabel(endpointId: String): String = when (endpointId.t
     "mediatitans" -> "MediaTitans"
     "as8880" -> "AS8880"
     "aw999" -> "AW999"
-    else -> "Server"
+    else -> endpointId.trim().takeIf {
+        it.matches(Regex("[A-Za-z][A-Za-z0-9 _-]{0,31}")) && !it.startsWith("endpoint-", ignoreCase = true)
+    } ?: "Server"
 }

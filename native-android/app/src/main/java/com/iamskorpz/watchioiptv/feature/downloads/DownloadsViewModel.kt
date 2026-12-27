@@ -100,6 +100,7 @@ data class SeasonDownloadUi(
 
 class DownloadsViewModel(
     private val repository: OfflineDownloadsRepository,
+    private val verifiedOnly: Boolean = false,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(DownloadsUiState())
     val state: StateFlow<DownloadsUiState> = mutableState.asStateFlow()
@@ -107,9 +108,12 @@ class DownloadsViewModel(
 
     init {
         viewModelScope.launch {
-            runCatching { repository.reconcile() }
+            if (!verifiedOnly) repository.reconcile()
             repository.downloads
-                .map { records ->
+                .map { all ->
+                    val records = if (!verifiedOnly) all else all.filter {
+                        it.state == OfflineDownloadState.Completed.name && repository.completedPlayback(it.downloadId) != null
+                    }
                     val items = records.map(OfflineDownloadEntity::toUi)
                     val grouped = items.grouped()
                     val seasons = records

@@ -10,19 +10,30 @@ data class EpgRefreshSummary(
     val failedProviders: Int,
 )
 
+internal fun retryGuideDue(cutoff: Long, success: Long?, error: Long?) =
+    success == null || success <= cutoff || (error != null && error >= success)
+
 open class EpgRefreshCoordinator(
     private val database: WatchioDatabase? = null,
     private val epgRepository: EpgRepository? = null,
 ) {
     private val active = ConcurrentHashMap<String, CompletableDeferred<EpgImportResult>>()
 
-    open suspend fun refreshAllEnabledProviders(): EpgRefreshSummary {
+    open suspend fun refreshAllEnabledProviders(): EpgRefreshSummary = refreshDueProviders(null)
+
+    internal suspend fun refreshDueProviders(retryCutoff: Long?): EpgRefreshSummary {
         val db = database ?: return EpgRefreshSummary(0, 0)
         val providers = db.providerDao().getAll().filter { it.enabled }
         var success = 0
         var failure = 0
         providers.forEach { provider ->
             try {
+                if (retryCutoff != null) {
+                    val sources = db.epgDao().getSources(provider.id).filter { it.enabled }
+                    val success = sources.mapNotNull { it.lastSuccessAtEpochMs }.maxOrNull()
+                    val error = sources.mapNotNull { it.lastErrorAtEpochMs }.maxOrNull()
+                    if (!retryGuideDue(retryCutoff, success, error)) return@forEach
+                }
                 refreshProvider(provider.id)
                 success++
             } catch (cancelled: CancellationException) {

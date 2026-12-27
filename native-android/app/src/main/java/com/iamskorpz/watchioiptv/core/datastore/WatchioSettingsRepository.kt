@@ -312,6 +312,16 @@ class WatchioSettingsRepository(
         dataStore.edit { preferences -> preferences.setOrRemove(lastLiveChannelKey(providerId), channelId) }
     }
 
+    private fun libraryCategoryKey(providerId: ProviderId, type: ContentType) =
+        stringPreferencesKey("provider_${providerId.value}_${type.persisted}_last_category")
+
+    override suspend fun lastLibraryCategory(providerId: ProviderId, type: ContentType): String? =
+        dataStore.data.first()[libraryCategoryKey(providerId, type)]
+
+    override suspend fun saveLibraryCategory(providerId: ProviderId, type: ContentType, id: String) {
+        dataStore.edit { it[libraryCategoryKey(providerId, type)] = id }
+    }
+
     override fun observeLiveBrowsingState(providerId: ProviderId): Flow<LiveTvBrowsingState> =
         dataStore.data.map { preferences ->
             LiveTvBrowsingState(

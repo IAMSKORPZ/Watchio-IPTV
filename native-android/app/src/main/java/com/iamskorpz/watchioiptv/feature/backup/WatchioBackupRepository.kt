@@ -21,6 +21,10 @@ import com.iamskorpz.watchioiptv.core.database.ProviderEntity
 import com.iamskorpz.watchioiptv.core.database.WatchHistoryEntity
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.security.AndroidSecretStore
+import com.iamskorpz.watchioiptv.data.refresh.PREPARATION_STORE
+import com.iamskorpz.watchioiptv.data.refresh.localCheckpoint
+import com.iamskorpz.watchioiptv.data.refresh.syncSections
+import com.iamskorpz.watchioiptv.domain.model.ProviderType
 import java.security.SecureRandom
 import java.util.UUID
 import kotlin.io.encoding.Base64
@@ -94,9 +98,10 @@ class WatchioBackupRepository(
 
     fun hasUnresolvedRecovery(): Boolean = journalStore.read() != null
 
-    private suspend fun restoreLocked(payload: WatchioBackupPayload) {
-        validate(payload)
+    private suspend fun restoreLocked(incoming: WatchioBackupPayload) {
+        validate(incoming)
         check(journalStore.read() == null) { "Another restore requires recovery before continuing." }
+        val payload = withLocalCheckpoints(incoming)
         mutableRecoveryStatus.value = BackupRecoveryStatus.RECOVERING
         val operationId = UUID.randomUUID().toString()
         val journal = RestoreJournal(
@@ -152,6 +157,12 @@ class WatchioBackupRepository(
             failureInjector.check(RestoreBoundary.BEFORE_VERIFICATION)
             verifyApplied(payload)
             failureInjector.check(RestoreBoundary.AFTER_VERIFICATION)
+            // An existing installation may have already prepared this provider/version.
+            val markers = context.getSharedPreferences(PREPARATION_STORE, Context.MODE_PRIVATE).edit()
+            payload.providers.filter { it.type == ProviderType.Xtream.persisted }.forEach {
+                markers.remove("${it.id}:${it.createdAt}")
+            }
+            check(markers.commit()) { "Could not invalidate restored preparation state." }
             current = transition(current, RestoreState.COMMITTED)
             failureInjector.check(RestoreBoundary.AFTER_COMMIT)
             cleanup(current)
@@ -252,6 +263,46 @@ class WatchioBackupRepository(
         require(payload.encryptedCredentials.all { it.key.validId() && it.value.length <= MAX_VALUE }) { "Backup contains an invalid credential entry." }
         validateValues(payload.dataStore)
         payload.sharedPreferences.values.forEach(::validateValues)
+    }
+
+    // Portable backups contain user settings, not catalogue rows or guide programmes.
+    // Never apply this normalization to the exact local rollback snapshot.
+    private suspend fun withLocalCheckpoints(payload: WatchioBackupPayload): WatchioBackupPayload {
+        val local = dataStore.data.first()
+        val preferences = payload.dataStore.toMutableMap()
+        val markers = context.getSharedPreferences(PREPARATION_STORE, Context.MODE_PRIVATE)
+        val matching = mutableSetOf<String>()
+        val providers = payload.providers.map { provider ->
+            val id = provider.id
+            val existing = database.providerDao().findById(id)?.takeIf {
+                it.createdAtEpochMs == provider.createdAt && it.type == provider.type && it.serverUrl == provider.serverUrl
+            }
+            if (existing != null) matching.add(id)
+            if (provider.type != ProviderType.Xtream.persisted) return@map provider
+            val counts = listOf(database.liveStreamDao().countByProvider(id),
+                database.vodDao().countByProvider(id), database.seriesDao().countByProvider(id))
+            syncSections.forEachIndexed { index, section ->
+                val name = "provider_${id}_${section.persisted}_refresh_at"
+                val last = local[longPreferencesKey(name)]
+                val receipt = markers.getLong("$id:${provider.createdAt}:empty:${section.persisted}", -1L)
+                preferences[name] = localCheckpoint(last.takeIf { existing != null }, counts[index], receipt).toBackupValue()
+            }
+            provider.copy(lastRefreshAt = existing?.lastRefreshAtEpochMs)
+        }
+        val sources = payload.epgSources.map { source ->
+            val id = source.providerId
+            val cached = database.epgDao().getSources(id).firstOrNull {
+                id in matching && it.sourceId == source.sourceId && it.sourceType == source.sourceType && it.url == source.url
+            }?.takeIf {
+                it.lastSuccessAtEpochMs != null && (it.programmeCount > 0 || it.channelCount > 0) &&
+                    it.programmeCount == database.epgDao().programmeCount(id) &&
+                    it.channelCount == database.epgDao().channelCount(id)
+            }
+            source.copy(lastRefreshAt = cached?.lastRefreshAtEpochMs, lastSuccessAt = cached?.lastSuccessAtEpochMs,
+                etag = cached?.etag, lastModified = cached?.lastModified,
+                channelCount = cached?.channelCount ?: 0, programmeCount = cached?.programmeCount ?: 0)
+        }
+        return payload.copy(providers = providers, epgSources = sources, dataStore = preferences)
     }
 
     private suspend fun applyDatabase(payload: WatchioBackupPayload) = database.withTransaction {

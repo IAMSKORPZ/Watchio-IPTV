@@ -149,6 +149,7 @@ fun WatchioCard(
     selectedBackgroundColor: Color? = null,
     selectedOutlineColor: Color? = null,
     backgroundAlpha: Float? = null,
+    interactionModifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     content: @Composable (focused: Boolean) -> Unit,
 ) {
@@ -201,6 +202,7 @@ fun WatchioCard(
             .then(if (onClick != null && !enabled) Modifier.semantics { disabled() } else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { focused = it.isFocused }
+            .then(interactionModifier)
             .then(clickableModifier),
         color = Color.Transparent,
         shape = shape,

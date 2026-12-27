@@ -208,15 +208,13 @@ class LiveTvViewModel(
                 initialScrollIndex = targetIndex,
 
             )
-            loadChannelProgrammes(providerId, channels)
-            searchRepository?.warm(providerId)
-
-            if (targetChannel != null) {
-                updateNowNext(targetChannel)
-                if (requestedChannel != null || settings.autoPlayLiveChannel) {
-                    selectChannel(targetChannel)
-                }
+            if (targetChannel != null && (requestedChannel != null ||
+                    (settings.rememberLastLiveChannel && settings.autoPlayLiveChannel))) {
+                selectChannel(targetChannel)
             }
+            loadChannelProgrammes(providerId, channels)
+            if (targetChannel != null) updateNowNext(targetChannel)
+            searchRepository?.warm(providerId)
         }
     }
 

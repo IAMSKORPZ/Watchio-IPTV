@@ -4,6 +4,13 @@ import com.iamskorpz.watchioiptv.data.library.CatalogueChanged
 import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import com.iamskorpz.watchioiptv.data.refresh.needsImport
 import com.iamskorpz.watchioiptv.data.refresh.nextRefresh
+import com.iamskorpz.watchioiptv.data.refresh.startupSections
+import com.iamskorpz.watchioiptv.data.refresh.guideAvailable
+import com.iamskorpz.watchioiptv.data.refresh.localCheckpoint
+import com.iamskorpz.watchioiptv.data.epg.EpgRefreshSummary
+import com.iamskorpz.watchioiptv.data.epg.needsRetry
+import com.iamskorpz.watchioiptv.data.epg.retryGuideDue
+import com.iamskorpz.watchioiptv.domain.model.ContentType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -13,6 +20,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContentSyncTest {
+    @Test fun mixedGuideResultsRetryFailuresWithoutRefreshingSuccessfulProviders() {
+        assertTrue(EpgRefreshSummary(1, 1).needsRetry())
+        assertTrue(EpgRefreshSummary(0, 1).needsRetry())
+        assertFalse(EpgRefreshSummary(1, 0).needsRetry())
+        assertFalse(EpgRefreshSummary(0, 0).needsRetry())
+        assertFalse(retryGuideDue(100, 120, 110))
+        assertTrue(retryGuideDue(100, 120, 125))
+        assertTrue(retryGuideDue(100, null, null))
+        assertTrue(retryGuideDue(100, 99, null))
+    }
+
+    @Test fun coldStartupOnlyRefreshesDueSectionsOnce() {
+        val now = 100_000_000L
+        val stamps = listOf(now, now - 86_400_000L, now - 86_399_999L)
+        assertEquals(listOf(ContentType.Movie), startupSections(stamps, true, now, 24))
+        assertTrue(startupSections(stamps, false, now, 24).isEmpty())
+        assertTrue(startupSections(listOf(now, now, now), true, now, 24).isEmpty())
+        assertTrue(startupSections(listOf(0L, now, now), false, now, 24).isEmpty())
+    }
+
+    @Test fun restoredFreshnessRequiresLocalRowsOrAnExactEmptyReceipt() {
+        assertTrue(needsImport(localCheckpoint(200, 0, -1), 100, false))
+        assertTrue(needsImport(localCheckpoint(200, 0, 199), 100, false))
+        assertTrue(needsImport(localCheckpoint(null, 2, 200), 100, false))
+        assertFalse(needsImport(localCheckpoint(200, 0, 200), 100, false))
+        assertFalse(needsImport(localCheckpoint(200, 1, -1), 100, false))
+    }
+
+    @Test fun unavailableGuideCanRecoverWithoutSwallowingCancellation() = runBlocking {
+        assertFalse(guideAvailable { throw java.io.IOException("XMLTV offline") })
+        assertTrue(guideAvailable { })
+        try {
+            guideAvailable { throw kotlinx.coroutines.CancellationException() }
+            fail("Cancellation swallowed")
+        } catch (_: kotlinx.coroutines.CancellationException) { }
+    }
+
     @Test fun newInstallUpdateResumeAndManualRefresh() {
         assertTrue(needsImport(null, 100, false))
         assertTrue(needsImport(99, 100, false))

@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "dev",
-  "versionCode": 22,
-  "versionName": "0.1.9-dev.1-debug",
+  "versionCode": 23,
+  "versionName": "0.1.9-dev.2-debug",
   "minimumSupportedVersionCode": 1,
   "mandatory": false,
-  "publishedAt": "2026-12-17T16:20:57.019201Z",
+  "publishedAt": "2026-12-26T21:07:37.481996Z",
   "releaseNotes": [
-    "Core rebuild with S22 acceptance and XMLTV fix."
+    "Improved TV focus, account recovery, startup refresh, guide retries, Quick Login, backup restore and offline download reliability."
   ],
-  "githubRelease": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/tag/v0.1.9-dev.1",
+  "githubRelease": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/tag/v0.1.9-dev.2",
   "apk": {
-    "fileName": "watchio-dev-0.1.9-dev.1-debug.apk",
-    "downloadUrl": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/download/v0.1.9-dev.1/watchio-dev-0.1.9-dev.1-debug.apk",
-    "sha256": "d45df3c8a57af4560eafc84d48ab02d4ab4a8fc5747e8b06178efc78f8e5b9a2"
+    "fileName": "watchio-dev-0.1.9-dev.2-debug.apk",
+    "downloadUrl": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/download/v0.1.9-dev.2/watchio-dev-0.1.9-dev.2-debug.apk",
+    "sha256": "2f99552a8f13db9be8fbb9d4cb770dbb5e4349182217e6022485ae4cd41cae0d"
   }
 }

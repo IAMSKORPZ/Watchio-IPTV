@@ -90,6 +90,8 @@ import com.iamskorpz.watchioiptv.ui.components.WatchioPlayerSurface
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchLayout
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchOverlay
 import com.iamskorpz.watchioiptv.ui.focus.CategoryContentFocusTransferEffect
+import com.iamskorpz.watchioiptv.ui.focus.optionsKeyGuard
+import androidx.compose.ui.focus.focusProperties as categoryFocusProperties
 import com.iamskorpz.watchioiptv.ui.focus.rememberCategoryContentFocusTransferState
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioColors
 import com.iamskorpz.watchioiptv.ui.theme.watchioScreenBackgroundColor
@@ -114,12 +116,14 @@ fun LiveTvScreen(
     onFullscreen: () -> Unit,
     onBack: () -> Unit,
     onSearchChannel: (String) -> Unit = {},
+    returningFromPlayer: Boolean = false,
 ) {
     val colors = LocalWatchioColors.current
     val firstCategoryFocus = remember { FocusRequester() }
     val contentFocus = remember { FocusRequester() }
     val inputModeManager = LocalInputModeManager.current
     var initialFocusRequested by remember { mutableStateOf(false) }
+    var restoreRow by remember { mutableStateOf(false) }
     val contentFocusTransfer = rememberCategoryContentFocusTransferState()
     var liveSearchVisible by remember { mutableStateOf(false) }
     var optionsChannel by remember { mutableStateOf<LiveTvChannel?>(null) }
@@ -132,8 +136,13 @@ fun LiveTvScreen(
         return
     }
     LaunchedEffect(uiState.categories, uiState.selectedCategory?.id, inputModeManager.inputMode) {
-        if (!initialFocusRequested && uiState.categories.isNotEmpty() && inputModeManager.inputMode == InputMode.Keyboard) {
-            initialFocusRequested = firstCategoryFocus.requestFocus()
+        if (!initialFocusRequested && uiState.categories.isNotEmpty() &&
+            (returningFromPlayer || inputModeManager.inputMode == InputMode.Keyboard)
+        ) {
+            if (uiState.channels.any { it.id == uiState.selectedChannel?.id }) {
+                restoreRow = true
+                initialFocusRequested = true
+            } else initialFocusRequested = firstCategoryFocus.requestFocus()
         }
     }
     CategoryContentFocusTransferEffect(
@@ -247,6 +256,8 @@ fun LiveTvScreen(
                         modifier = Modifier.weight(if (compact) 0.22f else 0.22f).fillMaxHeight(),
                     )
                     ChannelListPanel(
+                        restoreRow = restoreRow,
+                        onRestored = { restoreRow = false },
                         channels = uiState.channels,
                         selectedChannel = uiState.selectedChannel,
                         initialScrollIndex = uiState.initialScrollIndex,
@@ -256,6 +267,7 @@ fun LiveTvScreen(
                         onChannelOptions = { optionsChannel = it },
                         onChannelBrowsed = onChannelBrowsed,
                         contentFocus = contentFocus,
+                        categoryFocus = firstCategoryFocus,
                         modifier = Modifier.weight(if (compact) 0.28f else 0.28f).fillMaxHeight(),
                     )
                     RightLivePanel(
@@ -534,6 +546,9 @@ private fun CategoryRow(category: LiveTvCategory, selected: Boolean, onClick: (B
 
 @Composable
 private fun ChannelListPanel(
+    categoryFocus: FocusRequester,
+    restoreRow: Boolean,
+    onRestored: () -> Unit,
     channels: List<LiveTvChannel>,
     selectedChannel: LiveTvChannel?,
     initialScrollIndex: Int,
@@ -565,6 +580,12 @@ private fun ChannelListPanel(
             modifier = Modifier.fillMaxSize().padding(10.dp).testTag("live-channels"),
         ) {
             itemsIndexed(channels, key = { _, item -> item.id }) { index, channel ->
+                if (restoreRow && channel.id == selectedChannel?.id) {
+                    LaunchedEffect(channel.id) {
+                        contentFocus.requestFocus()
+                        onRestored()
+                    }
+                }
                 ChannelRow(
                     channel = channel,
                     channelNumber = (index + 1).toString(),
@@ -572,7 +593,9 @@ private fun ChannelListPanel(
                     onChannel = onChannel,
                     onChannelOptions = onChannelOptions,
                     onChannelBrowsed = onChannelBrowsed,
-                    modifier = if (channel.id == (selectedChannel?.id ?: channels.firstOrNull()?.id)) Modifier.focusRequester(contentFocus) else Modifier,
+                    modifier = Modifier.categoryFocusProperties { left = categoryFocus }.then(
+                        if (channel.id == (selectedChannel?.id ?: channels.firstOrNull()?.id)) Modifier.focusRequester(contentFocus) else Modifier,
+                    ),
                 )
             }
         }
@@ -759,6 +782,7 @@ private fun ChannelOptionsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = optionsKeyGuard(),
         title = { Text("Channel Options") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -901,15 +925,21 @@ private fun ChannelRow(
             .fillMaxWidth()
             .padding(bottom = 6.dp)
             .onFocusChanged { if (it.isFocused) onChannelBrowsed(channel) }
+            .testTag("live-channel-card"),
+        // Keep the combined click focus target inside WatchioCard's focus observer.
+        interactionModifier = Modifier
             .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
                 onClick = { onChannel(channel) },
                 onLongClick = { onChannelOptions(channel) },
                 onLongClickLabel = "Channel Options",
-            )
-            .testTag("live-channel-card"),
-    ) {
+            ),
+    ) { focused ->
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth()
+                .then(if (selected && focused) Modifier.background(colors.selectedCardSurface) else Modifier)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

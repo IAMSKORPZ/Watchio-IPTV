@@ -13,6 +13,20 @@ import java.time.ZonedDateTime
 import java.time.LocalDate
 
 class TvGuideTimelineTest {
+    @org.junit.Test fun shortAndOverlappingSlotsDoNotShiftLaterProgrammes() {
+        val minute = 60_000L
+        assertEquals(4f, TvGuideTimeline.visibleSlotWidth(0, 11 * minute, 10 * minute, 90 * minute))
+        assertEquals(0f, TvGuideTimeline.visibleSlotWidth(0, 10 * minute, 10 * minute, 90 * minute))
+        assertEquals(16f, TvGuideTimeline.visibleSlotWidth(9 * minute, 15 * minute, 11 * minute, 90 * minute))
+    }
+
+    @org.junit.Test fun currentWindowNeverIncludesPastTime() {
+        val zone = java.time.ZoneId.of("UTC")
+        val now = java.time.Instant.parse("2026-12-27T09:17:43Z").toEpochMilli()
+        val window = TvGuideTimeline.defaultWindow(now, zone)
+        assertEquals(now, window.startUtcMs)
+        assertEquals(window, TvGuideTimeline.windowForDay(window.day.minusDays(1), now, zone))
+    }
     private val windowStart = 1_000_000L
     private val minute = 60_000L
 

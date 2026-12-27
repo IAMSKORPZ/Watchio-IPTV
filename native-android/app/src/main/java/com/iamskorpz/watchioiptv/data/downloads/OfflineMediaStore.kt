@@ -75,12 +75,12 @@ class OfflineMediaStore(
         val key = cacheKey(downloadId)
         val expected = length.takeIf { it > 0 } ?: ContentMetadata.getContentLength(cache.getContentMetadata(key))
         return expected > 0 && cache.isCached(key, 0, expected) &&
-            cache.getCachedSpans(key).all { span -> span.file?.let { it.isFile && it.length() == span.length } == true }
+            cache.getCachedSpans(key).all { span -> validSpan(span.file, span.length) }
     }
 
-    internal fun resetInvalidPartial(downloadId: String) {
+    internal fun resetInvalidPartial(downloadId: String, invalidCompletion: Boolean = false) {
         val key = cacheKey(downloadId)
-        if (cache.getContentMetadata(key).get(RESET_REQUIRED, 0L) == 1L) {
+        if (invalidCompletion || cache.getContentMetadata(key).get(RESET_REQUIRED, 0L) == 1L) {
             cache.removeResource(key)
             cache.applyContentMetadataMutations(
                 key,
@@ -169,6 +169,9 @@ class OfflineMediaStore(
     }
 
     companion object {
+        internal fun validSpan(file: File?, length: Long) =
+            file != null && file.isFile && file.length() == length
+
         private val artworkTemp = Regex(
             """[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}-(?:poster|backdrop|thumbnail)(?:-\d+)?\.tmp""",
         )

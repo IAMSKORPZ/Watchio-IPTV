@@ -15,12 +15,33 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal val syncSections = listOf(ContentType.Live, ContentType.Movie, ContentType.Series)
+internal const val PREPARATION_STORE = "content_preparation"
 
 internal fun needsImport(lastSuccess: Long?, installedAt: Long, manual: Boolean): Boolean =
     manual || lastSuccess == null || lastSuccess <= 0 || lastSuccess < installedAt
 
 internal fun nextRefresh(lastSuccess: Long?, hours: Int): Long? =
     lastSuccess?.plus(hours * 3_600_000L)
+
+internal fun sectionDue(last: Long?, now: Long, intervalMs: Long) =
+    last == null || last <= 0L || now - last >= intervalMs
+
+internal fun startupSections(times: List<Long?>, enabled: Boolean, now: Long, hours: Int) =
+    syncSections.filterIndexed { index, _ ->
+        enabled && sectionDue(times[index], now, hours * 3_600_000L)
+    }
+
+internal fun localCheckpoint(last: Long?, rows: Int, emptyReceipt: Long): Long =
+    last?.takeIf { it > 0 && (rows > 0 || emptyReceipt == it) } ?: 0L
+
+internal suspend fun guideAvailable(refresh: suspend () -> Unit): Boolean = try {
+    refresh()
+    true
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    false
+}
 
 data class Preparation(
     val stage: String = "Checking saved content",
@@ -29,6 +50,7 @@ data class Preparation(
     val failed: Boolean = false,
     val cached: Boolean = false,
     val ready: Boolean = false,
+    val guideUnavailable: Boolean = false,
 )
 
 /** Section timestamps are durable checkpoints. The completion marker belongs only to this installation. */
@@ -48,7 +70,7 @@ class ContentSync internal constructor(
     private val lock = Mutex()
     @Volatile private var preparedThisLaunch: ProviderId? = null
     fun needsStartupRefresh(id: ProviderId) = id != preparedThisLaunch
-    private val markers by lazy { context.getSharedPreferences("content_preparation", Context.MODE_PRIVATE) }
+    private val markers by lazy { context.getSharedPreferences(PREPARATION_STORE, Context.MODE_PRIVATE) }
     private val installedAt by lazy { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime }
 
     private suspend fun key(id: ProviderId): String {
@@ -75,6 +97,7 @@ class ContentSync internal constructor(
     suspend fun prepare(
         id: ProviderId,
         manual: Boolean = false,
+        retryGuide: Boolean = false,
         report: (Preparation) -> Unit,
     ) = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -93,7 +116,19 @@ class ContentSync internal constructor(
             try {
                 stillSelected()
                 val marker = key(id)
-                if (!manual && completed(marker)) {
+                val returning = !manual && completed(marker)
+                val due = if (returning) {
+                    val enabled = needsStartupRefresh(id) && settings.automaticContentRefreshEnabled.first() &&
+                        settings.refreshOnStart.first() && networkAllowed()
+                    val times = syncSections.map { settings.observeSectionRefreshEpochMs(id, it).first() }
+                    startupSections(times, enabled, System.currentTimeMillis(), settings.refreshHours.first())
+                } else emptyList()
+                val guideEnabled = manual || retryGuide || settings.epgAutoRefreshEnabled.first()
+                val guideLast = if (guideEnabled) guide.latestSuccessForProvider(id.value) else null
+                val importGuide = guideEnabled && (retryGuide ||
+                    (!returning && needsImport(guideLast, installedAt, manual)))
+                if (returning && due.isEmpty() && !importGuide) {
+                    preparedThisLaunch = id
                     publish(state.copy(ready = true))
                     return@withLock
                 }
@@ -106,26 +141,37 @@ class ContentSync internal constructor(
                     stillSelected()
                     publish(state.copy(stage = labels[index], completed = index))
                     val last = settings.observeSectionRefreshEpochMs(id, section).first()
-                    if (needsImport(last, installedAt, manual)) {
-                        catalog.refreshSection(id, section).getOrThrow()
+                    val refresh = if (returning) section in due else needsImport(last, installedAt, manual)
+                    if (refresh) {
+                        val trigger = if (returning) RefreshTrigger.AutomaticStartup else RefreshTrigger.Manual
+                        catalog.refreshSection(id, section, trigger).getOrThrow()
                     }
                     val current = counts()
                     publish(state.copy(counts = current, cached = current.any { it > 0 }, completed = index + 1))
                 }
                 stillSelected()
                 publish(state.copy(stage = "TV Guide", completed = 3))
-                if (settings.epgAutoRefreshEnabled.first() || manual) {
-                    val last = guide.latestSuccessForProvider(id.value)
-                    if (needsImport(last, installedAt, manual)) guide.refreshProvider(id.value)
-                }
+                val guideOk = !importGuide || guideAvailable { guide.refreshProvider(id.value) }
                 stillSelected()
                 publish(state.copy(stage = "Preparing search", completed = 4))
                 search.warm(id)
                 stillSelected()
                 check(marker == key(id))
-                check(markers.edit().putInt(marker, BuildConfig.VERSION_CODE).commit())
+                val editor = markers.edit().putInt(marker, BuildConfig.VERSION_CODE)
+                // A zero-row response is valid only when this installation imported it.
+                syncSections.forEachIndexed { index, section ->
+                    val receipt = "$marker:empty:${section.persisted}"
+                    val last = settings.observeSectionRefreshEpochMs(id, section).first()
+                    if (state.counts[index] == 0 && last != null) editor.putLong(receipt, last)
+                    else editor.remove(receipt)
+                }
+                check(editor.commit())
                 preparedThisLaunch = id
-                publish(state.copy(stage = "Content ready", ready = true, completed = 5))
+                if (guideOk) {
+                    publish(state.copy(stage = "Content ready", ready = true, completed = 5))
+                } else {
+                    publish(state.copy(stage = "TV Guide", failed = true, guideUnavailable = true, completed = 4))
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

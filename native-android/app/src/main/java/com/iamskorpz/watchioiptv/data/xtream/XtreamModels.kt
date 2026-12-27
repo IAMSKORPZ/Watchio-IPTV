@@ -31,7 +31,7 @@ sealed interface AccountValidationResult {
         val message: String,
         val reason: AccountBlockReason = AccountBlockReason.InvalidCredentials,
     ) : AccountValidationResult
-    data class Retryable(val message: String) : AccountValidationResult
+    data class Retryable(val message: String, val connectivityFailure: Boolean = false) : AccountValidationResult
 }
 
 enum class AccountBlockReason { Expired, Disabled, Revoked, InvalidCredentials }
