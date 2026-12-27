@@ -106,6 +106,8 @@ import com.iamskorpz.watchioiptv.ui.components.WatchioSearchTextField
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchLayout
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchOverlay
 import com.iamskorpz.watchioiptv.ui.focus.CategoryContentFocusTransferEffect
+import com.iamskorpz.watchioiptv.ui.focus.optionsKeyGuard
+import androidx.compose.ui.focus.focusProperties as categoryFocusProperties
 import com.iamskorpz.watchioiptv.ui.focus.rememberCategoryContentFocusTransferState
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioColors
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioRadii
@@ -159,7 +161,9 @@ fun SeriesScreen(
     }
     LaunchedEffect(state.categories, state.selectedCategory?.id, inputModeManager.inputMode) {
         if (!initialFocusRequested && state.categories.isNotEmpty() && inputModeManager.inputMode == InputMode.Keyboard) {
-            initialFocusRequested = firstCategoryFocus.requestFocus()
+            initialFocusRequested = if (state.series.isNotEmpty()) {
+                firstSeriesFocus.requestFocus()
+            } else firstCategoryFocus.requestFocus()
         }
     }
     CategoryContentFocusTransferEffect(
@@ -250,7 +254,8 @@ fun SeriesScreen(
                                             item = item,
                                             onSeries = onSeries,
                                             onSeriesOptions = { optionsSeries = it },
-                                            modifier = if (index == 0) Modifier.focusRequester(firstSeriesFocus) else Modifier,
+                                            modifier = if (index == 0) Modifier.focusRequester(firstSeriesFocus)
+                                                .categoryFocusProperties { left = firstCategoryFocus } else Modifier,
                                         )
                                     }
                                 }
@@ -366,8 +371,15 @@ private fun SeriesCategoryRail(
 ) {
     val colors = LocalWatchioColors.current
     val visible = state.categories
+    val selectedIndex = visible.indexOfFirst { it.id == state.selectedCategory?.id }.coerceAtLeast(0)
+    val rail = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
+    LaunchedEffect(selectedIndex) {
+        if (visible.isNotEmpty() && rail.layoutInfo.visibleItemsInfo.none { it.index == selectedIndex }) {
+            rail.scrollToItem(selectedIndex)
+        }
+    }
     WatchioCard(modifier = modifier.testTag("series-category-panel"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.seriesAccent, minWidth = 0.dp, minHeight = 0.dp) {
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 8.dp).testTag("series-categories")) {
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 8.dp).testTag("series-categories"), state = rail) {
             itemsIndexed(visible, key = { _, item -> item.id }) { index, category ->
                 SeriesCategoryRow(
                     category = category,
@@ -516,6 +528,7 @@ private fun SeriesSearchOverlay(
 private fun SeriesOptionsDialog(item: SeriesCardUiModel, onDetails: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = optionsKeyGuard(),
         title = { Text("Series Options") },
         text = { Text(item.series.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         confirmButton = {

@@ -3,7 +3,12 @@ package com.iamskorpz.watchioiptv.ui.components
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.iamskorpz.watchioiptv.core.device.detectDeviceInput
+import com.iamskorpz.watchioiptv.domain.model.InputMode
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -45,12 +50,18 @@ fun Modifier.tvSearchInput(focusRequester: FocusRequester): Modifier {
 }
 
 @Composable
+internal fun tvInputBounds(): Modifier =
+    if (LocalContext.current.detectDeviceInput().inputMode == InputMode.TvRemote) Modifier.heightIn(min = 68.dp)
+    else Modifier
+
+@Composable
 fun WatchioSearchTextField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
     testTag: String,
     modifier: Modifier = Modifier,
+    onSubmit: () -> Unit = {},
 ) {
     val focusRequester = androidx.compose.runtime.remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -61,7 +72,7 @@ fun WatchioSearchTextField(
         singleLine = true,
         label = { Text(label) },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+        keyboardActions = KeyboardActions(onSearch = { onSubmit(); keyboardController?.hide() }),
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = colors.textPrimary,
             unfocusedTextColor = colors.textPrimary,
@@ -74,7 +85,7 @@ fun WatchioSearchTextField(
             focusedContainerColor = colors.surfaceElevated.copy(alpha = 0.92f),
             unfocusedContainerColor = colors.surfaceElevated.copy(alpha = 0.72f),
         ),
-        modifier = modifier
+        modifier = tvInputBounds().then(modifier)
             .tvSearchInput(focusRequester)
             .testTag(testTag),
     )

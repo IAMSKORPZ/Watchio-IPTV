@@ -115,6 +115,8 @@ import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchLayout
 import com.iamskorpz.watchioiptv.ui.components.SearchFocusDialog
 import com.iamskorpz.watchioiptv.ui.components.UnifiedPosterSearchCard
 import com.iamskorpz.watchioiptv.ui.focus.CategoryContentFocusTransferEffect
+import com.iamskorpz.watchioiptv.ui.focus.optionsKeyGuard
+import androidx.compose.ui.focus.focusProperties as categoryFocusProperties
 import com.iamskorpz.watchioiptv.ui.focus.rememberCategoryContentFocusTransferState
 import com.iamskorpz.watchioiptv.ui.components.WatchioProgressBar
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioColors
@@ -170,7 +172,9 @@ fun MoviesScreen(
     }
     LaunchedEffect(state.categories, state.selectedCategory?.id, inputModeManager.inputMode) {
         if (!initialFocusRequested && state.categories.isNotEmpty() && inputModeManager.inputMode == InputMode.Keyboard) {
-            initialFocusRequested = firstCategoryFocus.requestFocus()
+            initialFocusRequested = if (state.movies.isNotEmpty()) {
+                firstMovieFocus.requestFocus()
+            } else firstCategoryFocus.requestFocus()
         }
     }
     CategoryContentFocusTransferEffect(
@@ -261,7 +265,8 @@ fun MoviesScreen(
                                             showProgress = isContinueWatching,
                                             onMovie = onMovie,
                                             onMovieOptions = { optionsMovie = it },
-                                            modifier = if (index == 0) Modifier.focusRequester(firstMovieFocus) else Modifier,
+                                            modifier = if (index == 0) Modifier.focusRequester(firstMovieFocus)
+                                                .categoryFocusProperties { left = firstCategoryFocus } else Modifier,
                                         )
                                     }
                                 }
@@ -617,6 +622,7 @@ private fun MovieCard(
 private fun MovieOptionsDialog(movie: WatchioMovieItem, onDetails: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = optionsKeyGuard(),
         title = { Text("Movie Options") },
         text = { Text(movie.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         confirmButton = { TextButton(onClick = onDetails) { Text("View Details") } },

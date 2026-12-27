@@ -173,7 +173,7 @@ class XtreamRepository(
             val auth = if (provider.id.startsWith(MANAGED_PROVIDER_PREFIX)) {
                 val manager = endpointManager
                     ?: return@withContext AccountValidationResult.Retryable("Watchio could not reach the service configuration. Please retry.")
-                val selected = manager.resolve(provider.serverUrl) { endpoint ->
+                val selected = manager.resolveAccount(provider.id, provider.serverUrl) { endpoint ->
                     validateStartupEndpoint(endpoint.url, credentials.username, credentials.password)
                 }
                 if (selected.endpoint.url != provider.serverUrl) {

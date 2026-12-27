@@ -116,6 +116,8 @@ data class LiveTvBrowsingState(
 )
 
 interface SettingsRepository {
+    suspend fun lastLibraryCategory(providerId: ProviderId, type: ContentType): String? = null
+    suspend fun saveLibraryCategory(providerId: ProviderId, type: ContentType, id: String) = Unit
     val selectedProviderId: Flow<ProviderId?>
     val inputMode: Flow<InputMode>
     val streamFormat: Flow<StreamFormat>

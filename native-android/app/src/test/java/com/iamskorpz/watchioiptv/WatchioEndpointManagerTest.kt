@@ -173,6 +173,9 @@ class WatchioEndpointManagerTest {
     }
 
     @Test fun stableEndpointLabelsNeverExposeUrls() {
+        assertEquals("North 2", managedServerLabel("North 2"))
+        assertEquals("Server", managedServerLabel("endpoint-3"))
+        assertEquals("Server", managedServerLabel("private.example.test"))
         assertEquals("MediaTitans", managedServerLabel("MediaTitans"))
         assertEquals("AS8880", managedServerLabel("AS8880"))
         assertEquals("AW999", managedServerLabel("AW999"))
@@ -298,6 +301,16 @@ class WatchioEndpointManagerTest {
         val cached = objectConfig(endpoint("MediaTitans", "https://one.test", 1))
         val manager = WatchioEndpointManager(FakeSource(null, cached, objectConfig()))
         assertEquals("MediaTitans", manager.restoreActive("https://one.test")?.id)
+    }
+
+    @Test fun validationTracksAccountEvenWhenServerIsShared() = runBlocking {
+        val manager = WatchioEndpointManager(source(config("https://one.test")))
+        manager.resolveAccount("first", null) { true }
+        assertEquals("first", manager.health.value.validatedProvider)
+        manager.resolveAccount("second", null) { true }
+        assertEquals("second", manager.health.value.validatedProvider)
+        manager.clearActive()
+        assertNull(manager.health.value.validatedProvider)
     }
 
     @Test fun noEndpointsFailsSafely() = runBlocking {

@@ -74,7 +74,7 @@ class GlobalSearchV2ComposeTest {
         onResult: (WatchioSearchResult) -> Unit = {},
     ) = composeRule.setContent {
         WatchioTheme {
-            GlobalSearchScreen(state, {}, {}, onResult, {}, onRecent, {}, onClear)
+            GlobalSearchScreen(state, {}, {}, onResult, {}, onRecent = onRecent, onClearRecents = onClear)
         }
     }
 

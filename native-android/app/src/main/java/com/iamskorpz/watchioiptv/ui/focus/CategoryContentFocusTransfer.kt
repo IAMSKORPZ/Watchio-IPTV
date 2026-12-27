@@ -8,6 +8,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+
+internal class OptionsKeyGuard {
+    private var pressed = false
+
+    fun consume(down: Boolean, repeat: Int): Boolean {
+        if (down && repeat > 0) return true
+        val orphanRelease = !down && !pressed
+        pressed = down
+        return orphanRelease
+    }
+}
+
+@Composable
+internal fun optionsKeyGuard(): Modifier {
+    val guard = remember { OptionsKeyGuard() }
+    return Modifier.onPreviewKeyEvent { event ->
+        val key = event.nativeKeyEvent
+        when (key.keyCode) {
+            android.view.KeyEvent.KEYCODE_DPAD_CENTER, android.view.KeyEvent.KEYCODE_ENTER,
+            android.view.KeyEvent.KEYCODE_NUMPAD_ENTER ->
+                guard.consume(key.action == android.view.KeyEvent.ACTION_DOWN, key.repeatCount)
+            else -> false
+        }
+    }
+}
 
 internal class CategoryContentFocusTransferState {
     var pendingCategoryId by mutableStateOf<String?>(null)

@@ -196,8 +196,9 @@ class MoviesViewModel(
             val categories = moviesRepository.categories(providerId)
             if (categoryProviderId != providerId) {
                 categoryProviderId = providerId
-                manualCategorySelected = false
-                manualCategoryId = null
+                manualCategoryId = settingsRepository.lastLibraryCategory(providerId, ContentType.Movie)
+                    ?.takeIf { id -> categories.any { it.id == id } }
+                manualCategorySelected = manualCategoryId != null
                 initialCategoryResolved = false
             }
             val current = mutableMovies.value
@@ -292,6 +293,7 @@ class MoviesViewModel(
         mutableMovies.value = mutableMovies.value.copy(selectedCategory = category, movies = emptyList(), loadingMore = false, hasMore = false)
         categoryJob = viewModelScope.launch(defaultDispatcher) {
             val providerId = moviesRepository.selectedProviderId() ?: return@launch
+            settingsRepository.saveLibraryCategory(providerId, ContentType.Movie, category.id)
             val items = moviesRepository.moviePage(providerId, category, 0, MoviesRepository.PAGE_SIZE)
             mutableMovies.value = mutableMovies.value.copy(movies = items, hasMore = items.size == MoviesRepository.PAGE_SIZE)
         }

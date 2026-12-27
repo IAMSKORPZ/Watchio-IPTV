@@ -93,6 +93,7 @@ fun TvGuideScreen(
     onPlayLive: () -> Unit,
     onCloseDetails: () -> Unit,
     onBack: () -> Unit,
+    returningChannel: String? = null,
 ) {
     val colors = LocalWatchioColors.current
     val spacing = LocalWatchioSpacing.current
@@ -152,7 +153,38 @@ fun TvGuideScreen(
     }
 
     BackHandler(onBack = onBack)
-    LaunchedEffect(Unit) { categoryFocus.requestFocus() }
+    val rows = androidx.compose.foundation.lazy.rememberLazyListState()
+    val returnFocus = remember { FocusRequester() }
+    val returnProgrammeFocus = remember { FocusRequester() }
+    var pendingChannel by remember(returningChannel) { mutableStateOf(returningChannel) }
+    LaunchedEffect(state.loading, state.channels, returningChannel) {
+        val id = pendingChannel ?: return@LaunchedEffect
+        if (state.loading) return@LaunchedEffect
+        val index = state.channels.indexOfFirst { it.channelId == id }
+        if (index < 0) {
+            pendingChannel = null
+            categoryFocus.requestFocus()
+        } else if (rows.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+            rows.scrollToItem(index)
+        }
+    }
+    var focusFirst by remember { mutableStateOf(returningChannel == null) }
+    fun chooseCategory(category: LiveTvCategory) {
+        focusFirst = true
+        onCategory(category)
+    }
+    LaunchedEffect(focusFirst, state.loading, state.channels, categoryPickerOpen) {
+        if (!focusFirst || state.loading || categoryPickerOpen) return@LaunchedEffect
+        val first = state.channels.firstOrNull()
+        if (first != null) {
+            horizontal.scrollTo(0)
+            rows.scrollToItem(0)
+            pendingChannel = first.channelId
+        } else if (state.hasProvider) {
+            categoryFocus.requestFocus()
+        } else return@LaunchedEffect
+        focusFirst = false
+    }
     LaunchedEffect(categoryPickerOpen, restoreCategoryFocus) {
         if (!categoryPickerOpen && restoreCategoryFocus) {
             categoryFocus.requestFocus()
@@ -276,7 +308,7 @@ fun TvGuideScreen(
                                 categories = state.categories,
                                 selectedCategory = state.selectedCategory,
                                 categoryFocus = categoryFocus,
-                                onCategory = onCategory,
+                                onCategory = ::chooseCategory,
                                 onOpenPicker = { categoryPickerOpen = true },
                             )
                         }
@@ -302,11 +334,33 @@ fun TvGuideScreen(
                         )
                     } else Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
+                            state = rows,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("tv-guide-grid"),
                         ) {
                             items(state.channels, key = { it.channelId }) { channel ->
+                                val restore = pendingChannel == channel.channelId && !state.loading
+                                val target = if (restore) {
+                                    val now = maxOf(state.nowEpochMs, System.currentTimeMillis())
+                                    val available = state.programmes[channel.channelId].orEmpty().filter {
+                                        it.endUtcMs > now && it.startUtcMs < state.window.endUtcMs
+                                    }
+                                    available.firstOrNull { it.programmeId == state.selectedProgrammeId }
+                                        ?: available.firstOrNull { it.startUtcMs <= now }
+                                } else null
+                                LaunchedEffect(restore) {
+                                    if (restore) {
+                                        if (target != null) {
+                                            onProgrammeFocused(channel, target)
+                                            returnProgrammeFocus.requestFocus()
+                                        } else {
+                                            onChannel(channel)
+                                            returnFocus.requestFocus()
+                                        }
+                                        pendingChannel = null
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -318,6 +372,7 @@ fun TvGuideScreen(
                                         rowHeight = rowHeight,
                                         isCompact = isCompact,
                                         isSelected = channel.channelId == state.selectedChannelId,
+                                        focusRequester = returnFocus.takeIf { channel.channelId == pendingChannel },
                                         onClick = { handleActivation(channel, null) },
                                     )
                                     Box(
@@ -332,8 +387,8 @@ fun TvGuideScreen(
                                             nowEpochMs = state.nowEpochMs,
                                             rowHeight = rowHeight,
                                             timelineWidth = timelineWidth,
-                                            selectedProgrammeId = state.selectedProgrammeId,
-                                            detailsReturnFocus = detailsReturnFocus,
+                                            selectedProgrammeId = target?.programmeId ?: state.selectedProgrammeId,
+                                            detailsReturnFocus = if (target != null) returnProgrammeFocus else detailsReturnFocus,
                                             onProgrammeFocused = { onProgrammeFocused(channel, it) },
                                             onProgramme = { handleActivation(channel, it) },
                                         )
@@ -370,9 +425,8 @@ fun TvGuideScreen(
             categories = state.categories,
             selectedCategoryId = state.selectedCategory?.id,
             onCategory = {
-                restoreCategoryFocus = true
                 categoryPickerOpen = false
-                onCategory(it)
+                chooseCategory(it)
             },
             onClose = {
                 restoreCategoryFocus = true
@@ -701,6 +755,7 @@ private fun CategorySelectorPart(
 @Composable
 private fun WatchioGuideChannelCard(
     channel: WatchioGuideChannel,
+    focusRequester: FocusRequester?,
     channelWidth: Dp,
     rowHeight: Dp,
     isCompact: Boolean,
@@ -713,6 +768,7 @@ private fun WatchioGuideChannelCard(
     val appearance = LocalWatchioAppearance.current
 
     WatchioCard(
+        focusRequester = focusRequester,
         modifier = Modifier
             .width(channelWidth)
             .height(rowHeight)
@@ -1019,10 +1075,11 @@ private fun ProgrammeRow(
             }
 
             visible.forEach { programme ->
+                if (programme.endUtcMs <= cursor || programme.endUtcMs <= programme.startUtcMs) return@forEach
                 val gap = (programme.startUtcMs.coerceAtLeast(window.startUtcMs) - cursor).coerceAtLeast(0L)
                 if (gap > 0) Spacer(Modifier.width(TvGuideTimeline.widthForGapDp(gap).dp))
 
-                val width = TvGuideTimeline.widthDp(programme.startUtcMs, programme.endUtcMs, window.startUtcMs, window.endUtcMs)
+                val width = TvGuideTimeline.visibleSlotWidth(programme.startUtcMs, programme.endUtcMs, cursor, window.endUtcMs)
                 WatchioGuideProgrammeCard(
                     programme = programme,
                     channel = channel,

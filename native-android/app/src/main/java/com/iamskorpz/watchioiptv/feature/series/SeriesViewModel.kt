@@ -252,7 +252,8 @@ class SeriesViewModel(
                 return@launch
             }
             val categories = seriesRepository.categories(providerId)
-            val selected = categories.firstOrNull()
+            val remembered = settingsRepository.lastLibraryCategory(providerId, ContentType.Series)
+            val selected = categories.firstOrNull { it.id == remembered } ?: categories.firstOrNull()
             val items = selected?.let { seriesRepository.seriesPage(providerId, it, 0, SeriesRepository.PAGE_SIZE) }.orEmpty()
             mutableSeries.value = SeriesUiState(
                 loading = false,
@@ -321,6 +322,7 @@ class SeriesViewModel(
         mutableSeries.value = mutableSeries.value.copy(selectedCategory = category, series = emptyList(), loadingMore = false, hasMore = false)
         categoryJob = viewModelScope.launch(defaultDispatcher) {
             val providerId = seriesRepository.selectedProviderId() ?: return@launch
+            settingsRepository.saveLibraryCategory(providerId, ContentType.Series, category.id)
             val items = seriesRepository.seriesPage(providerId, category, 0, SeriesRepository.PAGE_SIZE)
             mutableSeries.value = mutableSeries.value.copy(series = items, hasMore = items.size == SeriesRepository.PAGE_SIZE)
         }

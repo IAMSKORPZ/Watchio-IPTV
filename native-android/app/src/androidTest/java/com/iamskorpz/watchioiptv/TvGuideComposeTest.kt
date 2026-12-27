@@ -58,9 +58,22 @@ class TvGuideComposeTest {
         composeRule.onNodeWithTag("home-settings").performClick()
         composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
 
+        fun enterGroup(name: String) {
+            val tag = "settings-group-$name"
+            composeRule.onNodeWithTag("settings-category-grid").performScrollToNode(hasTestTag(tag))
+            composeRule.onNodeWithTag(tag).performClick()
+            composeRule.waitUntilAtLeastOneExists(hasText(name.uppercase()), 5_000)
+        }
+        enterGroup("accounts")
         composeRule.onNodeWithText("Provider Management").assertIsDisplayed()
         composeRule.onNodeWithText("Account Information").assertIsDisplayed()
+        pressBack()
+        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        enterGroup("playback")
         composeRule.onNodeWithText("Player Settings").assertIsDisplayed()
+        pressBack()
+        composeRule.waitUntilAtLeastOneExists(hasText("SETTINGS"), 5_000)
+        enterGroup("system")
         composeRule.onNodeWithTag("settings-category-grid").performScrollToNode(hasTestTag("settings-check-updates"))
         composeRule.onNodeWithTag("settings-check-updates").assertIsDisplayed()
     }

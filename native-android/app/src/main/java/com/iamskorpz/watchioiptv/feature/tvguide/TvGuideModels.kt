@@ -103,9 +103,8 @@ object TvGuideTimeline {
 
     fun defaultWindow(nowEpochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): WatchioGuideWindow {
         val now = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
-        val startMinute = (now.minute / 30) * 30
-        val start = now.withMinute(startMinute).withSecond(0).withNano(0).minusMinutes(PastContextMinutes)
-        val end = start.plusHours(FutureContextHours + 1)
+        val start = now
+        val end = start.plusHours(FutureContextHours)
         val today = now.toLocalDate()
         return WatchioGuideWindow(
             startUtcMs = start.toInstant().toEpochMilli(),
@@ -123,7 +122,7 @@ object TvGuideTimeline {
 
     fun windowForDay(day: LocalDate, nowEpochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): WatchioGuideWindow {
         val current = defaultWindow(nowEpochMs, zoneId)
-        if (day == current.day) return current
+        if (!day.isAfter(current.day)) return current
         val start = day.atStartOfDay(zoneId).toInstant().toEpochMilli()
         val end = day.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
         return current.copy(startUtcMs = start, endUtcMs = end, day = day)
@@ -139,6 +138,9 @@ object TvGuideTimeline {
 
     fun offsetDp(startUtcMs: Long, windowStartUtcMs: Long): Float =
         (((startUtcMs - windowStartUtcMs).coerceAtLeast(0L) / 60_000f) * MinuteWidthDp)
+
+    fun visibleSlotWidth(start: Long, end: Long, cursor: Long, windowEnd: Long): Float =
+        widthForGapDp(minOf(end, windowEnd) - maxOf(start, cursor))
 
     fun widthForGapDp(durationMs: Long): Float =
         ((durationMs.coerceAtLeast(0L) / 60_000f) * MinuteWidthDp)

@@ -292,6 +292,61 @@ class LiveTvBrowsingStateTest {
     }
 
     @Test
+    fun reentryPlaysRememberedChannelWhenEnabled() = runTest(testDispatcher) {
+        val providerId = ProviderId("provider-1")
+        val catAll = LiveTvCategory("all", "ALL CHANNELS", LiveTvCategoryKind.All)
+        val catMovies = LiveTvCategory("cat-movies", "Sky Movies", LiveTvCategoryKind.Provider)
+        val catSports = LiveTvCategory("cat-sports", "Sports", LiveTvCategoryKind.Provider)
+
+        val ch1 = testChannel(providerId, "ch-1", "Sky Premiere", "cat-movies")
+        val ch2 = testChannel(providerId, "ch-2", "Sky Comedy", "cat-movies")
+        val ch3 = testChannel(providerId, "ch-3", "Sky Action", "cat-movies")
+
+        val categoriesMap = mapOf("provider-1" to listOf(catAll, catMovies, catSports))
+        val channelsMap = mapOf(
+            "provider-1" to mapOf(
+                "all" to listOf(ch1, ch2, ch3),
+                "cat-movies" to listOf(ch1, ch2, ch3),
+                "cat-sports" to emptyList(),
+            )
+        )
+
+        val settingsRepo = FakeSettingsRepository().apply {
+            currentProviderId = providerId
+            browsingStates[providerId.value] = LiveTvBrowsingState(
+                categoryId = "cat-movies",
+                categoryName = "Sky Movies",
+                channelId = "ch-2",
+                channelName = "Sky Comedy",
+                channelIndex = 1,
+                scrollIndex = 1,
+            )
+        }
+
+        val fakeRepo = FakeLiveTvRepo(categoriesMap, channelsMap)
+        settingsRepo.playerSettingsValue = settingsRepo.playerSettingsValue.copy(autoPlayLiveChannel = true)
+        val playerManager = FakePlayerManager()
+
+        val viewModel = LiveTvViewModel(
+            liveTvRepository = fakeRepo,
+            favoritesRepository = FakeFavoritesRepository(),
+            historyRepository = FakeHistoryRepository(),
+            settingsRepository = settingsRepo,
+            epgRefreshCoordinator = FakeEpgCoordinator(),
+            playerManager = playerManager,
+            clock = object : WatchioClock { override fun nowEpochMs(): Long = 1000L },
+        )
+
+        try {
+            testScheduler.runCurrent()
+            assertEquals("cat-movies", viewModel.uiState.value.selectedCategory?.id)
+            assertEquals("http://example.com/ch-2.ts", playerManager.lastLoadedMedia?.url)
+        } finally {
+            viewModel.leaveLiveTv()
+        }
+    }
+
+    @Test
     fun restoresLastCategoryAndChannelById() = runTest(testDispatcher) {
         val providerId = ProviderId("provider-1")
         val catAll = LiveTvCategory("all", "ALL CHANNELS", LiveTvCategoryKind.All)

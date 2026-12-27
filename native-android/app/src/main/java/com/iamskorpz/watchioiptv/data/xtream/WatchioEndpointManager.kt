@@ -101,6 +101,7 @@ data class ProviderHealthState(
     val authentication: ProviderAuthentication = ProviderAuthentication.NotChecked,
     val streaming: ProviderStreaming = ProviderStreaming.NotChecked,
     val lastFailure: ProviderFailureKind? = null,
+    val validatedProvider: String? = null,
 )
 
 class WatchioEndpointManager(
@@ -118,7 +119,10 @@ class WatchioEndpointManager(
     private val _configuredEndpoints = MutableStateFlow<List<WatchioEndpoint>>(emptyList())
     val configuredEndpoints: StateFlow<List<WatchioEndpoint>> = _configuredEndpoints.asStateFlow()
 
-    suspend fun <T> resolve(preferred: String? = null, attempt: suspend (WatchioEndpoint) -> T): EndpointSelection<T> = mutex.withLock {
+    suspend fun <T> resolve(preferred: String? = null, attempt: suspend (WatchioEndpoint) -> T): EndpointSelection<T> =
+        resolveAccount(null, preferred, attempt)
+
+    internal suspend fun <T> resolveAccount(provider: String?, preferred: String?, attempt: suspend (WatchioEndpoint) -> T): EndpointSelection<T> = mutex.withLock {
         var candidates = candidatesUnlocked(preferred)
         if (candidates.isEmpty()) throw IllegalStateException("Watchio couldn't reach the service configuration. Please try again.")
         var lastFailure: Throwable? = null
@@ -132,6 +136,7 @@ class WatchioEndpointManager(
                     _activeEndpoint.value = candidate
                     _activeEndpointOnline.value = true
                     _health.value = ProviderHealthState(
+                        validatedProvider = provider,
                         selectedEndpointId = candidate.id,
                         connectivity = ProviderConnectivity.Connected,
                         authentication = ProviderAuthentication.Verified,
