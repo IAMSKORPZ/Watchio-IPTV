@@ -1,6 +1,13 @@
 package com.iamskorpz.watchioiptv
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.PreferencesSerializer
+import androidx.datastore.core.okio.OkioStorage
+import okio.FileSystem
+import okio.ForwardingFileSystem
+import okio.Path
+import okio.Path.Companion.toOkioPath
+import java.nio.file.AccessDeniedException
 import com.iamskorpz.watchioiptv.core.datastore.WatchioSettingsRepository
 import com.iamskorpz.watchioiptv.core.model.ProviderId
 import com.iamskorpz.watchioiptv.domain.model.InputMode
@@ -14,12 +21,35 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
+// Windows scanners can briefly deny replacement of an open preferences file.
+// Retry only the atomic move, never the transaction, fetch or assertions.
+internal fun themeTestStore(scope: CoroutineScope, file: File): androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> {
+    val fs = object : ForwardingFileSystem(FileSystem.SYSTEM) {
+        override fun atomicMove(source: Path, target: Path) {
+            var backoff = 1L
+            while (true) {
+                try {
+                    return super.atomicMove(source, target)
+                } catch (denied: AccessDeniedException) {
+                    if (File.separatorChar != '\\' || backoff > 128L) throw denied
+                    java.util.concurrent.TimeUnit.MILLISECONDS.sleep(backoff)
+                    backoff *= 2
+                }
+            }
+        }
+    }
+    return PreferenceDataStoreFactory.create(
+        storage = OkioStorage(fs, PreferencesSerializer) { file.absoluteFile.toOkioPath() },
+        scope = scope,
+    )
+}
+
 class ThemeStartupPersistenceTest {
     @get:Rule val folder = TemporaryFolder()
 
     private suspend fun session(block: suspend WatchioSettingsRepository.() -> Unit) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val store = PreferenceDataStoreFactory.create(scope = scope) { File(folder.root, "theme.preferences_pb") }
+        val store = themeTestStore(scope, File(folder.root, "theme.preferences_pb"))
         try {
             WatchioSettingsRepository(store).block()
         } finally {

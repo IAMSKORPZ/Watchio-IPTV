@@ -1,6 +1,5 @@
 package com.iamskorpz.watchioiptv
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.iamskorpz.watchioiptv.core.datastore.SeasonalThemes
 import com.iamskorpz.watchioiptv.core.datastore.ThemeWindow
 import com.iamskorpz.watchioiptv.core.datastore.WatchioSettingsRepository
@@ -26,7 +25,7 @@ class SeasonalThemeTest {
 
     private suspend fun session(block: suspend (WatchioSettingsRepository, SeasonalThemes) -> Unit) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val store = PreferenceDataStoreFactory.create(scope = scope) { File(folder.root, "prefs.preferences_pb") }
+        val store = themeTestStore(scope, File(folder.root, "prefs.preferences_pb"))
         val schedule = SeasonalThemes(store, { bundled }, { calls++; remote ?: throw IOException() }, { time })
         try {
             block(WatchioSettingsRepository(store, schedule), schedule)
