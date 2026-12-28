@@ -48,6 +48,21 @@ import org.junit.runner.RunWith
 class AppearanceComposeTest {
     @get:Rule val composeRule = createComposeRule()
 
+    @Test fun startupWaitsForSavedAppearanceThenTracksChanges() {
+        val source = kotlinx.coroutines.flow.MutableSharedFlow<WatchioThemeDefinition>(replay = 1)
+        composeRule.setContent {
+            val preset = com.iamskorpz.watchioiptv.ui.loadedAppearance(source)
+            if (preset != null) WatchioTheme(appearance = preset) {
+                androidx.compose.material3.Text(preset.id, modifier = androidx.compose.ui.Modifier.testTag("loaded-theme"))
+            }
+        }
+        composeRule.onNodeWithTag("loaded-theme").assertDoesNotExist()
+        for (preset in listOf(WatchioBuiltInThemes.Light, WatchioBuiltInThemes.NewYearsEve)) {
+            composeRule.runOnIdle { check(source.tryEmit(preset)) }
+            composeRule.onNodeWithText(preset.id).assertIsDisplayed()
+        }
+    }
+
     @Test fun singleClickSelectsPresetAndRetainsLegacyTheme() {
         val custom = WatchioThemeDefinition.WatchioDefault.duplicate("Saved")
         val library = mutableStateOf(WatchioAppearanceLibrary(activeThemeId = custom.id, themes = listOf(custom)))
@@ -57,6 +72,9 @@ class AppearanceComposeTest {
             }
         }
         composeRule.onNodeWithTag("appearance-preset-builtin-midnight").performClick().assertIsSelected()
+        val celebration = "appearance-preset-builtin-new-years-eve"
+        composeRule.onNodeWithTag("appearance-gallery").performScrollToNode(hasTestTag(celebration))
+        composeRule.onNodeWithTag(celebration).assertIsDisplayed().performClick().assertIsSelected()
         val saved = "appearance-preset-${custom.id}"
         composeRule.onNodeWithTag("appearance-gallery").performScrollToNode(hasTestTag(saved))
         composeRule.onNodeWithTag(saved).performClick().assertIsSelected()

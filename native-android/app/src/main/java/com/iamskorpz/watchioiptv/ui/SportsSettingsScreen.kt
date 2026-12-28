@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -203,26 +202,8 @@ private fun LandingPage(
 
 @Composable
 private fun SettingsNavigationRow(title: String, subtitle: String, icon: WatchioIconKind, status: String?, onClick: () -> Unit) {
-    val colors = LocalWatchioColors.current
-    val spacing = LocalWatchioSpacing.current
-    val type = LocalWatchioTypography.current
-    WatchioCard(
-        modifier = Modifier.fillMaxWidth().testTag("sports-settings-${title.lowercase().replace(' ', '-') }"),
-        minWidth = 0.dp,
-        minHeight = 72.dp,
-        contentDescription = listOfNotNull(title, subtitle, status).joinToString(", "),
-        onClick = onClick,
-    ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = spacing.md, vertical = spacing.sm), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.md)) {
-            WatchioIcon(icon, if (icon == WatchioIconKind.Football) WatchioIconColors.Football else colors.liveTvAccent)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, color = colors.textPrimary, style = type.cardTitle, fontWeight = FontWeight.Bold)
-                Text(subtitle, color = colors.textSecondary, style = type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            status?.let { StatusText(it, positive = it == "Configured") }
-            Text("›", color = colors.textSecondary, style = type.screenTitle)
-        }
-    }
+    SettingsRow(title, icon, Modifier.testTag("sports-settings-${title.lowercase().replace(' ', '-')}"),
+        subtitle = subtitle, value = status, onClick = onClick)
 }
 
 @Composable
@@ -244,9 +225,8 @@ private fun FootballDataOrgPage(state: FootballDataSettingsUiState, sportsState:
     PageList("sports-provider-detail-football-data") {
         item { ProviderIntro(SportsDataSource.FootballData, state.configured, footballStatus(state.status)) }
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(if (provider.enabled) "Enabled" else "Disabled", color = colors.textPrimary)
-                Switch(provider.enabled, { actions.onToggleProvider(SportsDataSource.FootballData, it) }, modifier = Modifier.testTag("sports-provider-enabled-football-data"))
+            SettingsRow("Enable provider", WatchioIconKind.Football, Modifier.testTag("sports-provider-enabled-football-data"), checked = provider.enabled) {
+                actions.onToggleProvider(SportsDataSource.FootballData, !provider.enabled)
             }
         }
         item {
@@ -269,9 +249,8 @@ private fun ProviderDetailsPage(source: SportsDataSource, state: SportsBroadcast
     PageList("sports-provider-detail-${source.value}") {
         item { ProviderIntro(source, provider.configured, connectionText(provider.connection)) }
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(if (provider.enabled) "Enabled" else "Disabled", color = LocalWatchioColors.current.textPrimary)
-                Switch(provider.enabled, { actions.onToggleProvider(source, it) }, modifier = Modifier.testTag("sports-provider-enabled-${source.value}"))
+            SettingsRow("Enable provider", WatchioIconKind.Football, Modifier.testTag("sports-provider-enabled-${source.value}"), checked = provider.enabled) {
+                actions.onToggleProvider(source, !provider.enabled)
             }
         }
         when (source) {
@@ -350,15 +329,17 @@ private fun RoutingPage(state: SportsBroadcastSettingsState, actions: SportsSett
         SportsCapability.entries.forEach { capability ->
             val providers = state.providers.filter { provider -> provider.enabled && capability in provider.capabilities }
             if (providers.isNotEmpty()) item(capability.name) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(capability.name.replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase), color = colors.textPrimary, fontWeight = FontWeight.Bold)
-                    CompactActions {
-                        providers.forEach { provider ->
-                            val selected = state.settings.capabilities.firstOrNull { it.capability == capability.name }?.source == provider.source.value
-                            WatchioButton(provider.name, { actions.onChooseCapability(capability, provider.source) }, modifier = Modifier.widthIn(150.dp, 240.dp), variant = if (selected) WatchioButtonVariant.Primary else WatchioButtonVariant.Secondary)
-                        }
-                    }
-                }
+                val source = state.settings.capabilities.firstOrNull { it.capability == capability.name }?.source
+                ChoiceSettingRow(
+                    title = capability.name.replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase),
+                    tagPrefix = "sports-routing-${capability.name}",
+                    choices = providers,
+                    selected = providers.firstOrNull { it.source.value == source },
+                    label = { it.name },
+                    tagValue = { it.source.value },
+                    onSelect = { actions.onChooseCapability(capability, it.source) },
+                    icon = WatchioIconKind.Football,
+                )
             }
         }
     }

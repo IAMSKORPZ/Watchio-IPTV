@@ -102,6 +102,7 @@ import com.iamskorpz.watchioiptv.ui.icons.WatchioIconKind
 import com.iamskorpz.watchioiptv.ui.components.watchioSemanticBorder
 import com.iamskorpz.watchioiptv.ui.components.WatchioFocusableCard
 import com.iamskorpz.watchioiptv.ui.components.WatchioPageHeader
+import com.iamskorpz.watchioiptv.ui.components.rememberCategorySidebar
 import com.iamskorpz.watchioiptv.ui.components.WatchioSearchTextField
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchLayout
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchOverlay
@@ -114,6 +115,10 @@ import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioRadii
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioTypography
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioPosterTokens
 import com.iamskorpz.watchioiptv.ui.theme.watchioScreenBackgroundColor
+import com.iamskorpz.watchioiptv.ui.theme.BrowseLayer
+import com.iamskorpz.watchioiptv.ui.theme.browsePanel
+import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioAppearance
+import com.iamskorpz.watchioiptv.ui.theme.WatchioBuiltInThemes
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
@@ -130,7 +135,8 @@ fun SeriesScreen(
 ) {
     val colors = LocalWatchioColors.current
     val posterTokens = LocalWatchioPosterTokens.current
-    val firstCategoryFocus = remember { FocusRequester() }
+    val sidebar = rememberCategorySidebar()
+    val firstCategoryFocus = sidebar.leftTarget
     val firstSeriesFocus = remember { FocusRequester() }
     val inputModeManager = LocalInputModeManager.current
     var initialFocusRequested by remember { mutableStateOf(false) }
@@ -174,7 +180,8 @@ fun SeriesScreen(
     )
     Box(Modifier.fillMaxSize().background(watchioScreenBackgroundColor()).testTag("series-screen")) {
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
-            WatchioPageHeader(title = "SERIES", onBack = onBack, testTagPrefix = "series") {
+            WatchioPageHeader(title = "SERIES", onBack = onBack, testTagPrefix = "series",
+                categoryToggle = { sidebar.Toggle("series") }) {
                 SeriesSearchIconButton(
                     accent = colors.moviesAccent,
                     onClick = { searchVisible = true },
@@ -203,17 +210,20 @@ fun SeriesScreen(
                 val categoryWidth = if (compactLandscape) 154.dp else 220.dp
                 val gap = if (compactLandscape) 12.dp else 16.dp
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    SeriesCategoryRail(
-                        state = state,
-                        firstFocus = firstCategoryFocus,
-                        onCategory = { category, categoryWasFocused ->
-                            initialFocusRequested = true
-                            contentFocusTransfer.onCategoryActivated(category.id, categoryWasFocused)
-                            onCategory(category)
-                        },
-                        modifier = Modifier.width(categoryWidth).fillMaxHeight(),
-                    )
+                    sidebar.Rail {
+                        SeriesCategoryRail(
+                            state = state,
+                            firstFocus = firstCategoryFocus,
+                            onCategory = { category, categoryWasFocused ->
+                                initialFocusRequested = true
+                                contentFocusTransfer.onCategoryActivated(category.id, categoryWasFocused)
+                                onCategory(category)
+                            },
+                            modifier = Modifier.width(categoryWidth).fillMaxHeight(),
+                        )
+                    }
                     WatchioCard(
+                        browseLayer = BrowseLayer.OuterPanel,
                         modifier = Modifier.weight(1f).fillMaxHeight().testTag("series-grid-panel"),
                         surfaceRole = WatchioSurfaceRole.Panel,
                         accent = colors.seriesAccent,
@@ -378,7 +388,7 @@ private fun SeriesCategoryRail(
             rail.scrollToItem(selectedIndex)
         }
     }
-    WatchioCard(modifier = modifier.testTag("series-category-panel"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.seriesAccent, minWidth = 0.dp, minHeight = 0.dp) {
+    WatchioCard(browseLayer = BrowseLayer.OuterPanel, modifier = modifier.testTag("series-category-panel"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.seriesAccent, minWidth = 0.dp, minHeight = 0.dp) {
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 8.dp).testTag("series-categories"), state = rail) {
             itemsIndexed(visible, key = { _, item -> item.id }) { index, category ->
                 SeriesCategoryRow(
@@ -409,6 +419,7 @@ private fun SeriesCategoryRow(
     var categoryHasFocus by remember(category.id) { mutableStateOf(false) }
 
     WatchioCard(
+        browseLayer = BrowseLayer.Row,
         modifier = modifier.height(48.dp).onFocusChanged { categoryHasFocus = it.hasFocus },
         accent = if (selected) colors.seriesAccent else colors.focusGlow,
         selected = selected,
@@ -573,7 +584,7 @@ private fun SeriesCard(
     Column(
         modifier
             .watchioSemanticBorder(WatchioSurfaceRole.Card, shape, focused = focused)
-            .background(if (focused) colors.seriesAccent.copy(alpha = 0.12f) else Color.Transparent, shape)
+            .background(if (focused) colors.seriesAccent.copy(alpha = 0.12f).browsePanel(true) else Color.Transparent, shape)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -676,7 +687,7 @@ fun SeriesDetailsScreen(
     val type = LocalWatchioTypography.current
     BackHandler(onBack = onBack)
     if (state.loading && state.details == null) {
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(watchioScreenBackgroundColor()), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = colors.seriesAccent)
         }
         return
@@ -705,10 +716,12 @@ fun SeriesDetailsScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black).testTag("series-details")) {
+    val festive = LocalWatchioAppearance.current.id == WatchioBuiltInThemes.NewYearsEve.id
+    Box(Modifier.fillMaxSize().background(if (festive) Color.Transparent else Color.Black).testTag("series-details")) {
         details.backdropUrl?.let { backdrop ->
             AsyncImage(
                 model = backdrop,
+                alpha = if (festive) BrowseLayer.Panel.opacity else 1f,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -1117,9 +1130,9 @@ private fun EpisodeCard(
             )
             .focusable(interactionSource = interactionSource)
             .testTag("series-episode-card"),
-        color = if (focused) colors.seriesAccent.copy(alpha = 0.16f)
+        color = (if (focused) colors.seriesAccent.copy(alpha = 0.16f)
         else if (isTarget) colors.seriesAccent.copy(alpha = 0.08f)
-        else colors.surfaceCard,
+        else colors.surfaceCard).browsePanel(focused, isTarget),
         shape = shape,
     ) {
         Row(
@@ -1287,7 +1300,7 @@ private fun SeasonSelectionDialog(
             .widthIn(min = 320.dp, max = 460.dp)
             .testTag("series-season-dialog"),
         shape = RoundedCornerShape(radii.lg),
-        containerColor = colors.surfaceCard,
+        containerColor = colors.surfaceCard.browsePanel(),
         title = {
             Text(
                 text = "Select Season",
@@ -1332,9 +1345,9 @@ private fun SeasonSelectionDialog(
                             .focusable(interactionSource = interactionSource)
                             .semantics { selected = isSelected }
                             .testTag("series-season-option-${season.seasonNumber}"),
-                        color = if (focused) colors.seriesAccent.copy(alpha = 0.28f)
+                        color = (if (focused) colors.seriesAccent.copy(alpha = 0.28f)
                         else if (isSelected) colors.seriesAccent.copy(alpha = 0.16f)
-                        else colors.surfaceElevated,
+                        else colors.surfaceElevated).browsePanel(focused, isSelected),
                         shape = shape,
                     ) {
                         Row(
@@ -1458,9 +1471,9 @@ private fun SeriesDetailsTabButton(
                 onClick = onClick,
             )
             .focusable(interactionSource = interactionSource),
-        color = if (focused) colors.seriesAccent.copy(alpha = 0.28f)
+        color = (if (focused) colors.seriesAccent.copy(alpha = 0.28f)
         else if (selected) colors.seriesAccent.copy(alpha = 0.20f)
-        else colors.surfaceElevated,
+        else colors.surfaceElevated).browsePanel(focused, selected),
         shape = shape,
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1510,7 +1523,7 @@ private fun SeasonSelectorButton(
                 onClick = onClick,
             )
             .focusable(interactionSource = interactionSource),
-        color = if (focused) accent.copy(alpha = 0.28f) else colors.surfaceElevated,
+        color = (if (focused) accent.copy(alpha = 0.28f) else colors.surfaceElevated).browsePanel(focused),
         shape = shape,
     ) {
         Box(

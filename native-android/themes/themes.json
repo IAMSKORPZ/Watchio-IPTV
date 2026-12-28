@@ -1,0 +1,6 @@
+{
+  "preset": "builtin-new-years-eve",
+  "startsAt": "2026-12-31T00:00:00Z",
+  "endsAt": "2027-01-01T17:00:00Z",
+  "fallback": "watchio-default"
+}

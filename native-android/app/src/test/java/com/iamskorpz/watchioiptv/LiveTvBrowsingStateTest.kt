@@ -341,6 +341,29 @@ class LiveTvBrowsingStateTest {
             testScheduler.runCurrent()
             assertEquals("cat-movies", viewModel.uiState.value.selectedCategory?.id)
             assertEquals("http://example.com/ch-2.ts", playerManager.lastLoadedMedia?.url)
+            viewModel.leaveLiveTv()
+
+            // Guide preview is distinct from the remembered Live TV channel.
+            val preview = com.iamskorpz.watchioiptv.feature.tvguide.WatchioGuideChannel(
+                providerId, ch1.id, ch1.name, null, null, null, false, true, null, ch1,
+            )
+            val remembered = preview.copy(channelId = ch2.id, displayName = ch2.name, liveChannel = ch2)
+            playerManager.load(PlaybackMedia(url = "http://example.invalid/ch-1.ts", title = ch1.name, isLive = true))
+            val guide = com.iamskorpz.watchioiptv.feature.tvguide.TvGuideUiState(
+                channels = listOf(remembered, preview), previewChannelId = ch1.id,
+                selectedChannelId = ch1.id, selectedProgrammeId = "programme-b",
+            )
+            var returned = false
+            val fullscreen = com.iamskorpz.watchioiptv.ui.guideFullscreenContext(
+                guide, { error("Unexpected channel switch") }, { returned = true },
+            )
+            assertEquals(ch1.name, fullscreen.channelName)
+            fullscreen.onChannelsClick()
+            testScheduler.runCurrent()
+            assertEquals(true, returned)
+            assertEquals(2, playerManager.loadCount)
+            assertEquals(ch1.name, playerManager.lastLoadedMedia?.title)
+            assertEquals(ch2.id, settingsRepo.browsingStates[providerId.value]?.channelId)
         } finally {
             viewModel.leaveLiveTv()
         }

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Room
 import androidx.room.withTransaction
 import com.iamskorpz.watchioiptv.BuildConfig
+import com.iamskorpz.watchioiptv.core.datastore.SeasonalThemes
 import com.iamskorpz.watchioiptv.core.database.WatchioDatabase
 import com.iamskorpz.watchioiptv.core.database.WatchioMigrations
 import com.iamskorpz.watchioiptv.core.datastore.WatchioSettingsRepository
@@ -119,12 +120,19 @@ class AppContainer(context: Context) {
         }
     } else SearchBackendMode.Indexed
 
-    val settingsRepository = WatchioSettingsRepository(appContext.watchioDataStore)
+    val networkModule = NetworkModule()
+    val seasonalThemes = if (BuildConfig.UPDATE_CHANNEL in setOf("dev", "local")) {
+        SeasonalThemes(
+            appContext.watchioDataStore,
+            bundled = { appContext.assets.open("themes.json").bufferedReader().use { it.readText() } },
+            fetch = { SeasonalThemes.download(networkModule.okHttpClient) },
+        )
+    } else null
+    val settingsRepository = WatchioSettingsRepository(appContext.watchioDataStore, seasonalThemes)
     val secretStore = AndroidSecretStore(appContext)
     val backupRepository = WatchioBackupRepository(appContext, database, appContext.watchioDataStore, secretStore, searchGeneration = searchGeneration)
     val managedBackupStore = ManagedBackupStore(appContext)
     val providerCredentialStore = ProviderCredentialStore(secretStore)
-    val networkModule = NetworkModule()
     val endpointManager = WatchioEndpointManager(
         AppVariantBindings.createEndpointConfigSource(appContext, networkModule.okHttpClient),
     )

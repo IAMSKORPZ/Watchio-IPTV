@@ -287,6 +287,8 @@ class LandscapeResponsiveComposeTest {
         val previewWidth = previewBounds.right - previewBounds.left
         assertTrue("channel column should stay readable; width=$channelWidth", channelWidth >= 150.dp)
         assertTrue("preview should keep useful compact width; width=$previewWidth", previewWidth >= 230.dp)
+        assertCategoryToggle("live", "live-category-panel", "live-channel-list")
+        composeRule.onNodeWithTag("live-preview").assertIsDisplayed()
     }
 
     @Test
@@ -311,6 +313,8 @@ class LandscapeResponsiveComposeTest {
             }
         }
 
+        assertFiveCardsOnFirstRow("movie-card", "movie-grid", "movie-poster")
+        assertCategoryToggle("movies", "movie-category-panel", "movie-grid-panel")
         assertFiveCardsOnFirstRow("movie-card", "movie-grid", "movie-poster")
     }
 
@@ -470,6 +474,28 @@ class LandscapeResponsiveComposeTest {
         }
 
         assertFiveCardsOnFirstRow("series-card", "series-grid", "series-poster")
+        assertCategoryToggle("series", "series-category-panel", "series-grid-panel")
+        assertFiveCardsOnFirstRow("series-card", "series-grid", "series-poster")
+    }
+
+    private fun assertCategoryToggle(prefix: String, railTag: String, contentTag: String) {
+        val toggle = composeRule.onNodeWithTag("$prefix-category-toggle")
+        val rail = composeRule.onNodeWithTag(railTag)
+        val panel = composeRule.onNodeWithTag(contentTag)
+        val back = composeRule.onNodeWithTag("$prefix-back-icon")
+        rail.assertIsDisplayed()
+        fun panelWidth() = panel.getUnclippedBoundsInRoot().let { it.right - it.left }
+        val original = panelWidth()
+        back.performSemanticsAction(SemanticsActions.RequestFocus)
+        back.performKeyInput { pressKey(Key.DirectionRight) }
+        toggle.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        rail.assertDoesNotExist()
+        toggle.assertIsFocused()
+        assertTrue(panelWidth() > original)
+        back.assertIsDisplayed()
+        toggle.performClick()
+        rail.assertIsDisplayed()
+        assertTrue(panelWidth() == original)
     }
 
     @Test

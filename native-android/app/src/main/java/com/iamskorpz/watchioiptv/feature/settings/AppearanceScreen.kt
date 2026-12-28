@@ -1,5 +1,7 @@
 package com.iamskorpz.watchioiptv.feature.settings
 
+import com.iamskorpz.watchioiptv.ui.SettingsHeading
+import com.iamskorpz.watchioiptv.ui.icons.WatchioIconKind
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -23,11 +25,10 @@ import com.iamskorpz.watchioiptv.ui.theme.*
 fun AppearanceScreen(library: WatchioAppearanceLibrary, onBack: () -> Unit, onSelect: (String) -> Unit) {
     BackHandler(onBack = onBack)
     val active = library.activeTheme()
-    val colors = LocalWatchioColors.current
     Column(Modifier.fillMaxSize().padding(16.dp).testTag("appearance-screen")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             GalleryTile("appearance-back", false, onBack) { Text("Back", color = Color.White) }
-            Text("Themes · ${active.name}", Modifier.padding(start = 16.dp), color = colors.textPrimary, fontSize = 20.sp)
+            SettingsHeading("Themes · ${active.name}", WatchioIconKind.Appearance, Modifier.padding(start = 16.dp))
         }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(200.dp),
@@ -42,6 +43,9 @@ fun AppearanceScreen(library: WatchioAppearanceLibrary, onBack: () -> Unit, onSe
                     val c = theme.colors
                     Row(Modifier.fillMaxWidth().height(36.dp).background(c.appBackground.toComposeColor(), RoundedCornerShape(6.dp))
                         .padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (theme.id == WatchioBuiltInThemes.NewYearsEve.id) {
+                            Box(Modifier.weight(2f).fillMaxHeight()) { NewYearSky(animate = false) }
+                        }
                         listOf(c.primaryPanel, c.secondaryPanel, c.accent, c.focusOutline).forEach {
                             Box(Modifier.weight(1f).fillMaxHeight().background(it.toComposeColor(), RoundedCornerShape(4.dp)))
                         }

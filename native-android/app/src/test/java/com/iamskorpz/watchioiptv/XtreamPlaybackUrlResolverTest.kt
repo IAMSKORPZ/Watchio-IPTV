@@ -23,6 +23,24 @@ import org.junit.Test
 
 class XtreamPlaybackUrlResolverTest {
     @Test
+    fun everyLivePreferencePreservesVodAndUnknownFallsBackToAuto() = runTest {
+        val secrets = ProviderCredentialStore(FakeSecretStore())
+        val id = ProviderId("provider-a")
+        secrets.saveXtreamCredentials(id.value, XtreamCredentials("fixture", "synthetic"))
+        assertEquals(StreamFormat.Auto, StreamFormat.fromPersisted("unknown"))
+        assertEquals(StreamFormat.Auto, StreamFormat.fromPersisted(null))
+        val formats = mapOf(StreamFormat.Auto to "ts", StreamFormat.Ts to "ts", StreamFormat.Hls to "m3u8")
+        assertEquals(formats.keys, StreamFormat.entries.toSet())
+        for ((format, suffix) in formats) {
+            assertEquals(format, StreamFormat.fromPersisted(format.persisted))
+            val resolver = XtreamPlaybackUrlResolver(FakeProviderRepository(), secrets, FakeSettingsRepository(format))
+            assertEquals(suffix, resolver.resolve(PlaybackUrlRequest(id, ContentType.Live, "10")).substringAfterLast('.'))
+            assertEquals("mp4", resolver.resolve(PlaybackUrlRequest(id, ContentType.Movie, "20")).substringAfterLast('.'))
+            assertEquals("mp4", resolver.resolve(PlaybackUrlRequest(id, ContentType.Series, "30")).substringAfterLast('.'))
+        }
+    }
+
+    @Test
     fun resolvesEphemeralUrlsAndMaskerHidesSecrets() = runTest {
         val secrets = ProviderCredentialStore(FakeSecretStore())
         secrets.saveXtreamCredentials("provider-a", XtreamCredentials("testuser", "testpass"))

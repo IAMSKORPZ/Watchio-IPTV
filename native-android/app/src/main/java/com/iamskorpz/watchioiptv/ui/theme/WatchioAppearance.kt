@@ -131,8 +131,16 @@ object WatchioBuiltInThemes {
         .copy(effects = WatchioEffectsStyle(elevationDp = 2f, transitionIntensity = 0.8f))
     val Slate = preset("builtin-slate", "Slate", 0xFF111318, 0xFF1A1E26, 0xFF252B35, 0xFF94A3B8, 0xFFF8FAFC, 0xFFB6BEC9, 0xFF475569, 0xFF334155, 0xFF111318, 0xFFE2E8F0)
 
+    val NewYearsEve = preset(
+        "builtin-new-years-eve", "New Year's Eve",
+        background = 0xFF030611, panel = 0xFF0D162D, raised = 0xFF192744,
+        accent = 0xFFFFCE69, primaryText = 0xFFFFF8EA, secondaryText = 0xFFCCD6EA,
+        outline = 0xFF625741, selected = 0xFF393049, selectedText = 0xFF120E05, focus = 0xFFFFE6AC,
+    )
+
     val All: List<WatchioThemeDefinition> = listOf(
         WatchioThemeDefinition.WatchioDefault, Midnight, AmoledBlack, Ocean, Crimson, PurpleNeon, Emerald, Light, Slate,
+        NewYearsEve,
     )
     fun byId(id: String): WatchioThemeDefinition? = All.firstOrNull { it.id == id }
 }

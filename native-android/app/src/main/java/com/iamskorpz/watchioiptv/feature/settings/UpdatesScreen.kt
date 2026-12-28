@@ -27,6 +27,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import com.iamskorpz.watchioiptv.ui.SettingsHeading
+import com.iamskorpz.watchioiptv.ui.icons.WatchioIconKind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -127,7 +129,7 @@ private fun UpdatesTvLayout(
         Column(
             modifier = Modifier
                 .weight(0.45f)
-                .fillMaxHeight(),
+                .fillMaxHeight().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(spacing.md),
         ) {
             UpdateActionPanel(state, channelDisplayName, onCheck, onDownload, onPermissionRequired)
@@ -191,7 +193,7 @@ private fun UpdateStatusCard(state: UpdatesUiState, channelDisplayName: String) 
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.surfaceCard.copy(alpha = 0.78f))
-                .padding(spacing.lg),
+                .padding(spacing.md),
             verticalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
             if (isMandatory) {
@@ -203,20 +205,7 @@ private fun UpdateStatusCard(state: UpdatesUiState, channelDisplayName: String) 
                     modifier = Modifier.testTag("updates-mandatory-badge"),
                 )
             }
-            Text(
-                statusHeading(state),
-                color = colors.textPrimary,
-                style = type.cardTitle,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.testTag("updates-status-heading"),
-            )
-            Text(
-                statusSubtitle(state, channelDisplayName),
-                color = colors.textSecondary,
-                style = type.body,
-                modifier = Modifier.testTag("updates-status-subtitle"),
-            )
-            Spacer(Modifier.height(spacing.xs))
+            SettingsHeading("Installed app", WatchioIconKind.Updates)
             UpdateInfoRow("Current Version", state.installed.versionName, testTag = "updates-installed-version")
             UpdateInfoRow("Build", state.installed.versionCode.toString())
             if (state.manifest != null && state.status == UpdateStatus.UpdateAvailable) {
@@ -247,7 +236,7 @@ private fun ReleaseNotesCard(manifest: UpdateManifest) {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.surfaceCard.copy(alpha = 0.78f))
-                .padding(spacing.lg),
+                .padding(spacing.md),
             verticalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
             Text(
@@ -332,7 +321,7 @@ private fun UpdateActionPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.surfaceCard.copy(alpha = 0.78f))
-                        .padding(spacing.lg),
+                        .padding(spacing.md),
                     verticalArrangement = Arrangement.spacedBy(spacing.md),
                 ) {
                     Text("UPDATE AVAILABLE", color = colors.moviesAccent, style = type.label, fontWeight = FontWeight.Bold)
@@ -382,7 +371,7 @@ private fun UpdateActionPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.surfaceCard.copy(alpha = 0.78f))
-                        .padding(spacing.lg),
+                        .padding(spacing.md),
                     verticalArrangement = Arrangement.spacedBy(spacing.md),
                 ) {
                     val panelTitle = if (state.status == UpdateStatus.InstallPermissionRequired)
@@ -435,7 +424,7 @@ private fun UpdateActionPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.surfaceCard.copy(alpha = 0.78f))
-                        .padding(spacing.lg),
+                        .padding(spacing.md),
                     verticalArrangement = Arrangement.spacedBy(spacing.md),
                 ) {
                     Row(
@@ -485,7 +474,7 @@ private fun UpdateActionPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.surfaceCard.copy(alpha = 0.78f))
-                        .padding(spacing.lg),
+                        .padding(spacing.md),
                     verticalArrangement = Arrangement.spacedBy(spacing.md),
                 ) {
                     Text("UPDATE CHECK FAILED", color = colors.liveTvAccent, style = type.label, fontWeight = FontWeight.Bold)
@@ -521,7 +510,7 @@ private fun UpdateActionPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.surfaceCard.copy(alpha = 0.78f))
-                        .padding(spacing.lg),
+                        .padding(spacing.md),
                     verticalArrangement = Arrangement.spacedBy(spacing.md),
                 ) {
                     Text("CHECK FOR UPDATES", color = colors.textMuted, style = type.label, fontWeight = FontWeight.Bold)
@@ -566,7 +555,7 @@ private fun UpdateProgressCard(
             Modifier
                 .fillMaxWidth()
                 .background(colors.surfaceCard.copy(alpha = 0.78f))
-                .padding(spacing.lg),
+                .padding(spacing.md),
             verticalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
             Text(title, color = colors.textPrimary, style = type.body, fontWeight = FontWeight.Bold)
@@ -641,31 +630,6 @@ private fun showReleaseNotes(state: UpdatesUiState): Boolean =
         UpdateStatus.ReadyToInstall,
         UpdateStatus.InstallPermissionRequired,
     )
-
-private fun statusHeading(state: UpdatesUiState): String = when (state.status) {
-    UpdateStatus.Idle -> "Watchio Updates"
-    UpdateStatus.Checking -> "Checking for Updates"
-    UpdateStatus.UpToDate, UpdateStatus.DevelopmentBuildNewer -> "Watchio is Up to Date"
-    UpdateStatus.UpdateAvailable -> "Update Available"
-    UpdateStatus.Downloading -> "Downloading Update"
-    UpdateStatus.Verifying -> "Verifying Update"
-    UpdateStatus.ReadyToInstall -> "Update Ready"
-    UpdateStatus.InstallPermissionRequired -> "Permission Required"
-    UpdateStatus.Error -> "Unable to Update"
-}
-
-private fun statusSubtitle(state: UpdatesUiState, channelDisplayName: String): String = when (state.status) {
-    UpdateStatus.Idle -> "Check the $channelDisplayName channel when ready."
-    UpdateStatus.Checking -> "Looking for the latest $channelDisplayName build…"
-    UpdateStatus.UpToDate -> "You're running the latest $channelDisplayName build."
-    UpdateStatus.DevelopmentBuildNewer -> "This build is newer than the published release manifest."
-    UpdateStatus.UpdateAvailable -> "A newer $channelDisplayName build is available."
-    UpdateStatus.Downloading -> downloadDetail(state) ?: "Downloading the update package."
-    UpdateStatus.Verifying -> "Checking file integrity…"
-    UpdateStatus.ReadyToInstall -> "The update has been downloaded and verified."
-    UpdateStatus.InstallPermissionRequired -> "Allow Watchio to hand this update to Android's installer."
-    UpdateStatus.Error -> state.errorMessage ?: "Unable to check for updates."
-}
 
 private fun downloadDetail(state: UpdatesUiState): String? {
     val downloaded = state.downloadedBytes ?: return null

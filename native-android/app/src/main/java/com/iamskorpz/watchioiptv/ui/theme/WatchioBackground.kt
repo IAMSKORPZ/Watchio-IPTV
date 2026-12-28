@@ -16,11 +16,13 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 
 @Composable
-fun WatchioAppBackground(appearance: WatchioThemeDefinition, modifier: Modifier = Modifier) {
+fun WatchioAppBackground(appearance: WatchioThemeDefinition, modifier: Modifier = Modifier, allowMotion: Boolean = true, home: Boolean = false) {
     val background = appearance.background
     val colors = LocalWatchioColors.current
     Box(modifier.fillMaxSize().background(appearance.colors.appBackground.toComposeColor())) {
-        if (background.imageUri.isNullOrBlank()) {
+        if (appearance.id == WatchioBuiltInThemes.NewYearsEve.id && background.imageUri.isNullOrBlank()) {
+            NewYearSky(allowMotion && appearance.effects.animations == AnimationChoice.Full, home)
+        } else if (background.imageUri.isNullOrBlank()) {
             Box(
                 Modifier
                     .fillMaxSize()

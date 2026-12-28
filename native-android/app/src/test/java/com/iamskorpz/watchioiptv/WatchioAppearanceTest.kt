@@ -6,6 +6,8 @@ import com.iamskorpz.watchioiptv.ui.theme.WATCHIO_DEFAULT_THEME_ID
 import com.iamskorpz.watchioiptv.ui.theme.WatchioAppearanceCodec
 import com.iamskorpz.watchioiptv.ui.theme.WatchioAppearanceLibrary
 import com.iamskorpz.watchioiptv.ui.theme.WatchioBuiltInThemes
+import com.iamskorpz.watchioiptv.ui.theme.BrowseLayer
+import com.iamskorpz.watchioiptv.ui.theme.browseFill
 import com.iamskorpz.watchioiptv.ui.theme.WatchioThemeDefinition
 import com.iamskorpz.watchioiptv.feature.settings.AppearancePreviewScene
 import com.iamskorpz.watchioiptv.feature.settings.AppearancePreviewTarget
@@ -33,6 +35,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WatchioAppearanceTest {
+    @Test fun inactiveFireworksStopInvalidatingWithoutChangingVisibleFrames() {
+        var changes = 0
+        for (offset in listOf(0L, 3000L)) {
+            var previous = 0.55f
+            for (ms in 0L until 6000L step 64) {
+                val phase = com.iamskorpz.watchioiptv.ui.theme.burstPhase(ms, offset)
+                val original = ((ms + offset) % 6000L) / 2900f
+                assertEquals(original.coerceAtMost(1f), phase, 0f)
+                if (phase != previous) changes++
+                previous = phase
+            }
+        }
+        assertEquals(95, changes)
+    }
+
+    @Test fun festiveBrowseLayersKeepFocusOpaqueAndOnlyAffectOptedInNewYearSurfaces() {
+        val base = androidx.compose.ui.graphics.Color(0xFF0D162D)
+        val nye = WatchioBuiltInThemes.NewYearsEve.id
+        assertEquals(base, base.browseFill(nye, null))
+        val panel = base.browseFill(nye, BrowseLayer.Panel)
+        assertEquals(0.72f, panel.alpha, 0.005f)
+        val row = base.browseFill(nye, BrowseLayer.Row)
+        assertTrue(row.alpha < panel.alpha)
+        for (layer in BrowseLayer.entries) {
+            val selected = base.browseFill(nye, layer, selected = true)
+            assertTrue(selected.alpha > panel.alpha && selected.alpha < 1f)
+            assertEquals(base, selected.browseFill(nye, layer, focused = true, selected = true))
+            for (preset in WatchioBuiltInThemes.All.filterNot { it.id == nye }) {
+                assertEquals(row, row.browseFill(preset.id, layer, focused = true))
+                assertEquals(base, base.browseFill(preset.id, layer))
+            }
+        }
+    }
+
     @Test fun semanticOutlineWidthsRemainIndependent() {
         val base = WatchioThemeDefinition.WatchioDefault
         val cardOnly = base.copy(cards = base.cards.copy(outlineWidthDp = 2f))
@@ -169,9 +205,21 @@ class WatchioAppearanceTest {
 
     @Test fun builtInPresetIdsAreUniqueAndDeterministic() {
         val ids = WatchioBuiltInThemes.All.map { it.id }
-        assertEquals(9, ids.size)
+        assertEquals(10, ids.size)
         assertEquals(ids.size, ids.distinct().size)
         assertEquals(WatchioBuiltInThemes.All, WatchioBuiltInThemes.All)
+    }
+
+    @Test fun newYearRequiresExplicitSelectionAndSurvivesReload() {
+        val original = WatchioAppearanceLibrary.Default
+        val preset = WatchioBuiltInThemes.NewYearsEve
+        assertEquals(WatchioThemeDefinition.WatchioDefault, original.activeTheme())
+        assertEquals("builtin-new-years-eve", preset.id)
+        val selected = original.copy(activeThemeId = preset.id)
+        val loaded = WatchioAppearanceCodec.decode(WatchioAppearanceCodec.encode(selected))
+        assertEquals(preset, loaded.activeTheme())
+        assertTrue(contrastRatio(preset.colors.focusOutline, preset.colors.primaryPanel) >= 4.5f)
+        assertTrue(contrastRatio(preset.colors.selectedButtonText, preset.colors.selectedButton) >= 4.5f)
     }
 
     @Test fun everyBuiltInRoundTripsWithoutBecomingStoredCustomData() {

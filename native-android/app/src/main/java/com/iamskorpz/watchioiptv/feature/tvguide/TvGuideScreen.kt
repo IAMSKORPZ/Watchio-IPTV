@@ -68,6 +68,8 @@ import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioSpacing
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioTypography
 import com.iamskorpz.watchioiptv.ui.theme.toComposeColor
 import com.iamskorpz.watchioiptv.ui.theme.watchioScreenBackgroundColor
+import com.iamskorpz.watchioiptv.ui.theme.BrowseLayer
+import com.iamskorpz.watchioiptv.ui.theme.browsePanel
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -300,7 +302,7 @@ fun TvGuideScreen(
                             modifier = Modifier
                                 .width(channelWidth)
                                 .fillMaxHeight()
-                                .background(colors.surfaceElevated)
+                                .background(colors.surfaceElevated.browsePanel())
                                 .padding(horizontal = 6.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
@@ -462,7 +464,7 @@ private fun ProgrammeHero(
         modifier = Modifier
             .fillMaxWidth()
             .height(heroHeight)
-            .background(Brush.horizontalGradient(listOf(colors.surfaceBase, colors.surfaceElevated, colors.surfaceCard)))
+            .background(Brush.horizontalGradient(listOf(colors.surfaceBase.browsePanel(), colors.surfaceElevated.browsePanel(), colors.surfaceCard.browsePanel())))
             .padding(horizontal = if (isCompact) 8.dp else 12.dp, vertical = 2.dp)
             .testTag("tv-guide-hero"),
         horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
@@ -611,7 +613,7 @@ private fun TvGuideHeader(
         modifier = Modifier
             .fillMaxWidth()
             .height(36.dp)
-            .background(colors.surfaceElevated)
+            .background(colors.surfaceElevated.browsePanel())
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = if (isCompact) 4.dp else 8.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -640,6 +642,7 @@ private fun CompactGuideAction(
     val colors = LocalWatchioColors.current
     val appearance = LocalWatchioAppearance.current
     WatchioCard(
+        browseLayer = BrowseLayer.Row,
         modifier = modifier.height(30.dp),
         surfaceRole = WatchioSurfaceRole.Control,
         accent = accent,
@@ -687,6 +690,7 @@ private fun TvGuideCategorySelector(
             onClick = { previous?.let(onCategory) },
         )
         WatchioCard(
+            browseLayer = BrowseLayer.Row,
             modifier = Modifier.weight(1f).fillMaxHeight().testTag("tv-guide-category-selector"),
             focusRequester = categoryFocus,
             surfaceRole = WatchioSurfaceRole.Control,
@@ -728,6 +732,7 @@ private fun CategorySelectorPart(
     val colors = LocalWatchioColors.current
     val appearance = LocalWatchioAppearance.current
     WatchioCard(
+        browseLayer = BrowseLayer.Row,
         modifier = modifier.fillMaxHeight(),
         surfaceRole = WatchioSurfaceRole.Control,
         accent = colors.liveTvAccent,
@@ -768,6 +773,7 @@ private fun WatchioGuideChannelCard(
     val appearance = LocalWatchioAppearance.current
 
     WatchioCard(
+        browseLayer = BrowseLayer.Panel,
         focusRequester = focusRequester,
         modifier = Modifier
             .width(channelWidth)
@@ -877,6 +883,7 @@ private fun WatchioGuideProgrammeCard(
     val contentDesc = "${programme.title}, ${channel.displayName}, ${formatTime(programme.startUtcMs, zone)} to ${formatTime(programme.endUtcMs, zone)}"
 
     WatchioCard(
+        browseLayer = BrowseLayer.Panel,
         modifier = Modifier
             .width(widthDp.dp)
             .height(rowHeight)
@@ -977,7 +984,7 @@ private fun TimeHeader(
         modifier = Modifier
             .width(width)
             .fillMaxHeight()
-            .background(colors.surfaceStatus),
+            .background(colors.surfaceStatus.browsePanel()),
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
             repeat(slots) { index ->
@@ -1108,7 +1115,7 @@ private fun NoInfoCell(width: androidx.compose.ui.unit.Dp, rowHeight: Dp) {
         modifier = Modifier
             .width(width)
             .height(rowHeight)
-            .background(colors.surfaceCard)
+            .background(colors.surfaceCard.browsePanel())
             .padding(12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -1191,6 +1198,7 @@ private fun CategoryPickerDialog(
                 items(categories, key = { it.id }) { category ->
                     val isSelected = category.id == selectedCategoryId
                     WatchioCard(
+                        browseLayer = BrowseLayer.Panel,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(42.dp)

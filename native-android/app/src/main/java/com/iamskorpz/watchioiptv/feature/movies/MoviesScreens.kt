@@ -110,6 +110,7 @@ import com.iamskorpz.watchioiptv.ui.icons.WatchioIconKind
 import com.iamskorpz.watchioiptv.ui.components.watchioSemanticBorder
 import com.iamskorpz.watchioiptv.ui.components.WatchioFocusableCard
 import com.iamskorpz.watchioiptv.ui.components.WatchioPageHeader
+import com.iamskorpz.watchioiptv.ui.components.rememberCategorySidebar
 import com.iamskorpz.watchioiptv.ui.components.WatchioSearchTextField
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchLayout
 import com.iamskorpz.watchioiptv.ui.components.SearchFocusDialog
@@ -124,6 +125,8 @@ import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioRadii
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioTypography
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioPosterTokens
 import com.iamskorpz.watchioiptv.ui.theme.watchioScreenBackgroundColor
+import com.iamskorpz.watchioiptv.ui.theme.BrowseLayer
+import com.iamskorpz.watchioiptv.ui.theme.browsePanel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -141,7 +144,8 @@ fun MoviesScreen(
 ) {
     val colors = LocalWatchioColors.current
     val posterTokens = LocalWatchioPosterTokens.current
-    val firstCategoryFocus = remember { FocusRequester() }
+    val sidebar = rememberCategorySidebar()
+    val firstCategoryFocus = sidebar.leftTarget
     val firstMovieFocus = remember { FocusRequester() }
     val inputModeManager = LocalInputModeManager.current
     var initialFocusRequested by remember { mutableStateOf(false) }
@@ -185,7 +189,8 @@ fun MoviesScreen(
     )
     Box(Modifier.fillMaxSize().background(watchioScreenBackgroundColor()).testTag("movies-screen")) {
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
-            WatchioPageHeader(title = "MOVIES", onBack = onBack, testTagPrefix = "movies") {
+            WatchioPageHeader(title = "MOVIES", onBack = onBack, testTagPrefix = "movies",
+                categoryToggle = { sidebar.Toggle("movies") }) {
                 MoviesSearchIconButton(
                     accent = colors.seriesAccent,
                     onClick = { searchVisible = true },
@@ -214,17 +219,19 @@ fun MoviesScreen(
                 val categoryWidth = if (compactLandscape) 154.dp else 220.dp
                 val gap = if (compactLandscape) 12.dp else 16.dp
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    MovieCategoryRail(
-                        state = state,
-                        firstFocus = firstCategoryFocus,
-                        onCategory = { category, categoryWasFocused ->
-                            initialFocusRequested = true
-                            contentFocusTransfer.onCategoryActivated(category.id, categoryWasFocused)
-                            onCategory(category)
-                        },
-                        modifier = Modifier.width(categoryWidth).fillMaxHeight(),
-                    )
-                    WatchioCard(modifier = Modifier.weight(1f).fillMaxHeight().testTag("movie-grid-panel"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.moviesAccent, minWidth = 0.dp, minHeight = 0.dp) {
+                    sidebar.Rail {
+                        MovieCategoryRail(
+                            state = state,
+                            firstFocus = firstCategoryFocus,
+                            onCategory = { category, categoryWasFocused ->
+                                initialFocusRequested = true
+                                contentFocusTransfer.onCategoryActivated(category.id, categoryWasFocused)
+                                onCategory(category)
+                            },
+                            modifier = Modifier.width(categoryWidth).fillMaxHeight(),
+                        )
+                    }
+                    WatchioCard(browseLayer = BrowseLayer.OuterPanel, modifier = Modifier.weight(1f).fillMaxHeight().testTag("movie-grid-panel"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.moviesAccent, minWidth = 0.dp, minHeight = 0.dp) {
                         Column(Modifier.fillMaxSize().padding(12.dp)) {
                             if (state.movies.isEmpty()) {
                                 Box(Modifier.fillMaxSize().testTag("movie-empty"), contentAlignment = Alignment.Center) {
@@ -397,7 +404,7 @@ private fun MovieCategoryRail(
             if (!fullyVisible) listState.scrollToItem(selectedIndex)
         }
     }
-    WatchioCard(modifier = modifier.testTag("movie-category-panel"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.moviesAccent, minWidth = 0.dp, minHeight = 0.dp) {
+    WatchioCard(browseLayer = BrowseLayer.OuterPanel, modifier = modifier.testTag("movie-category-panel"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.moviesAccent, minWidth = 0.dp, minHeight = 0.dp) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 8.dp).testTag("movie-categories")) {
             itemsIndexed(visible, key = { _, item -> item.id }) { index, category ->
                 MovieCategoryRow(
@@ -445,6 +452,7 @@ private fun MovieCategoryRow(
     var categoryHasFocus by remember(category.id) { mutableStateOf(false) }
 
     WatchioCard(
+        browseLayer = BrowseLayer.Row,
         modifier = modifier.height(48.dp).onFocusChanged { categoryHasFocus = it.hasFocus },
         accent = if (selected) colors.moviesAccent else colors.focusGlow,
         selected = selected,
@@ -648,7 +656,7 @@ fun MovieDetailsScreen(
     val type = LocalWatchioTypography.current
     BackHandler(onBack = onBack)
     if (state.loading) {
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(watchioScreenBackgroundColor()), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = colors.moviesAccent)
         }
         return
@@ -970,7 +978,7 @@ private fun MovieCard(
     Column(
         modifier
             .watchioSemanticBorder(WatchioSurfaceRole.Card, shape, focused = focused)
-            .background(if (focused) colors.moviesAccent.copy(alpha = 0.12f) else Color.Transparent, shape)
+            .background(if (focused) colors.moviesAccent.copy(alpha = 0.12f).browsePanel(true) else Color.Transparent, shape)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,

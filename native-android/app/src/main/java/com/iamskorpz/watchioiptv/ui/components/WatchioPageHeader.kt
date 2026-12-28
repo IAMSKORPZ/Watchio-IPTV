@@ -18,6 +18,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +58,7 @@ fun WatchioPageHeader(
     testTagPrefix: String = "page",
     artworkReadability: Boolean = false,
     leadingIcon: (@Composable () -> Unit)? = null,
+    categoryToggle: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) {
     val colors = LocalWatchioColors.current
@@ -83,6 +90,7 @@ fun WatchioPageHeader(
     ) {
         val isMobile = maxWidth < 700.dp
         val isMedium = maxWidth in 700.dp..980.dp
+        val narrow = categoryToggle != null && maxWidth < 430.dp
         val actionGap = if (isMobile) 6.dp else spacing.sm
 
         Row(
@@ -93,7 +101,8 @@ fun WatchioPageHeader(
             horizontalArrangement = Arrangement.spacedBy(if (isMobile) spacing.xs else spacing.sm),
         ) {
             WatchioHeaderBackButton(onClick = onBack, testTag = "$testTagPrefix-back-icon")
-            if (leadingIcon != null) {
+            categoryToggle?.invoke()
+        if (leadingIcon != null) {
                 leadingIcon()
             } else if (!isMobile) {
                 WatchioLogoMark(accentColor = accentColor, playColor = primaryColor)
@@ -127,7 +136,7 @@ fun WatchioPageHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(actionGap),
         ) {
-            Column(
+            if (!narrow) Column(
                 modifier = Modifier.testTag("$testTagPrefix-clock"),
                 horizontalAlignment = Alignment.End,
             ) {
@@ -195,5 +204,56 @@ private fun WatchioLogoMark(accentColor: Color, playColor: Color) {
             close()
         }
         drawPath(path, playColor)
+    }
+}
+
+@Composable
+internal fun rememberCategorySidebar(): CategorySidebar {
+    val shown = rememberSaveable { mutableStateOf(true) }
+    return remember(shown) { CategorySidebar(shown) }
+}
+
+internal class CategorySidebar(private val shown: MutableState<Boolean>) {
+    private val toggleFocus = FocusRequester()
+    private val categoryFocus = FocusRequester()
+    val leftTarget get() = if (shown.value) categoryFocus else toggleFocus
+
+    @Composable
+    fun Rail(content: @Composable () -> Unit) {
+        val holder = rememberSaveableStateHolder()
+        if (shown.value) holder.SaveableStateProvider("categories", content)
+    }
+
+    @Composable
+    fun Toggle(prefix: String) {
+        val colors = LocalWatchioColors.current
+        val visible = shown.value
+        WatchioCard(
+            modifier = Modifier.size(44.dp).testTag("$prefix-category-toggle")
+                .semantics { stateDescription = if (visible) "Categories visible" else "Categories hidden" },
+            surfaceRole = WatchioSurfaceRole.Control,
+            focusRequester = toggleFocus,
+            minWidth = 44.dp,
+            minHeight = 44.dp,
+            contentDescription = if (visible) "Hide categories" else "Show categories",
+            backgroundColor = colors.buttonSurface,
+            outlineColor = colors.buttonOutline,
+            onClick = { shown.value = !visible },
+        ) { focused ->
+            val ink = headerBackIconColor(colors, focused)
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(21.dp)) {
+                    val unit = size.width / 20f
+                    val pen = Stroke(1.6f * unit)
+                    drawRoundRect(ink, cornerRadius = androidx.compose.ui.geometry.CornerRadius(3 * unit), style = pen)
+                    drawLine(ink, Offset(6 * unit, 0f), Offset(6 * unit, size.height), pen.width)
+                    val tip = if (visible) 10f else 16f
+                    val tail = 26f - tip
+                    for (y in listOf(7f, 13f)) {
+                        drawLine(ink, Offset(tail * unit, y * unit), Offset(tip * unit, 10 * unit), pen.width, StrokeCap.Round)
+                    }
+                }
+            }
+        }
     }
 }

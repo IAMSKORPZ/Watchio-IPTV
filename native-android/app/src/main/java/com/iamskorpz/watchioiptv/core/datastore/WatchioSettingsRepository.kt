@@ -28,12 +28,16 @@ import com.iamskorpz.watchioiptv.ui.theme.WATCHIO_DEFAULT_THEME_ID
 import com.iamskorpz.watchioiptv.ui.theme.WatchioBuiltInThemes
 import com.iamskorpz.watchioiptv.ui.theme.toAppearanceLong
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 
 class WatchioSettingsRepository(
     private val dataStore: DataStore<Preferences>,
+    private val seasonal: SeasonalThemes? = null,
 ) : SettingsRepository {
     private val refreshHoursKey = intPreferencesKey("catalog_refresh_hours")
     private val startupKey = booleanPreferencesKey("catalog_refresh_on_start")
@@ -63,10 +67,21 @@ class WatchioSettingsRepository(
         preferences[ThemeJson]
     }
 
-    val appearanceLibrary: Flow<WatchioAppearanceLibrary> = dataStore.data.map { preferences ->
-        preferences[AppearanceJson]?.let(WatchioAppearanceCodec::decode)
-            ?: legacyLibrary(preferences[ThemeJson])
-    }
+    private data class AppearanceInput(val library: String?, val legacy: String?, val schedule: String?, val selectedAt: Long?)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val appearanceLibrary: Flow<WatchioAppearanceLibrary> = dataStore.data.map {
+        AppearanceInput(it[AppearanceJson], it[ThemeJson], it[SeasonalThemes.cached], it[SeasonalThemes.selectedAt])
+    }.distinctUntilChanged().flatMapLatest { input ->
+        val library = input.library?.let(WatchioAppearanceCodec::decode) ?: legacyLibrary(input.legacy)
+        if (seasonal == null) return@flatMapLatest flowOf(library)
+        seasonal.changes(input.schedule, library.activeThemeId).map { (window, time) ->
+            val active = window?.resolve(
+                library.activeThemeId, input.library != null || input.legacy != null, input.selectedAt, time,
+            ) ?: library.activeThemeId
+            library.copy(activeThemeId = active)
+        }
+    }.distinctUntilChanged()
 
     val activeAppearance: Flow<WatchioThemeDefinition> = appearanceLibrary.map { it.activeTheme() }
 
@@ -203,7 +218,10 @@ class WatchioSettingsRepository(
     }
 
     suspend fun saveAppearanceLibrary(library: WatchioAppearanceLibrary) {
-        dataStore.edit { preferences -> preferences[AppearanceJson] = WatchioAppearanceCodec.encode(library) }
+        dataStore.edit { preferences ->
+            preferences[AppearanceJson] = WatchioAppearanceCodec.encode(library)
+            seasonal?.let { preferences[SeasonalThemes.selectedAt] = it.now() }
+        }
     }
 
     suspend fun applyTheme(theme: WatchioThemeDefinition) {

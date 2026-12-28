@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,6 +83,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -198,6 +200,8 @@ import com.iamskorpz.watchioiptv.feature.startup.StartupUpdateModal
 import com.iamskorpz.watchioiptv.feature.startup.resolveStartupNotification
 import com.iamskorpz.watchioiptv.feature.startup.StartupNotification
 import com.iamskorpz.watchioiptv.feature.tvguide.TvGuideScreen
+import com.iamskorpz.watchioiptv.feature.tvguide.TvGuideUiState
+import com.iamskorpz.watchioiptv.feature.tvguide.WatchioGuideChannel
 import com.iamskorpz.watchioiptv.feature.tvguide.TvGuideViewModel
 import com.iamskorpz.watchioiptv.feature.tvguide.EpgCategoriesScreen
 import com.iamskorpz.watchioiptv.feature.tvguide.EpgCategoriesViewModel
@@ -247,10 +251,15 @@ import com.iamskorpz.watchioiptv.ui.theme.WatchioTheme
 import com.iamskorpz.watchioiptv.ui.theme.WatchioThemeState
 import com.iamskorpz.watchioiptv.ui.theme.WatchioThemeDefinition
 import com.iamskorpz.watchioiptv.ui.theme.WatchioAppBackground
+import com.iamskorpz.watchioiptv.ui.theme.WatchioBuiltInThemes
+import com.iamskorpz.watchioiptv.ui.theme.NewYearHomeOpacity
+import com.iamskorpz.watchioiptv.ui.theme.newYearHomeTrim
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioAppearance
 import com.iamskorpz.watchioiptv.ui.theme.watchioScreenBackgroundColor
 import com.iamskorpz.watchioiptv.data.live.LiveTvChannel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import java.time.Instant
 import java.time.LocalDateTime
@@ -333,6 +342,35 @@ internal class LivePlaybackReturnBackGuard(
     }
 }
 
+internal fun guideFullscreenContext(
+    state: TvGuideUiState,
+    preview: (WatchioGuideChannel) -> Unit,
+    close: () -> Unit,
+): PlayerContentContext.Live {
+    val index = state.channels.indexOfFirst { it.channelId == state.previewChannelId }
+    val channel = state.channels.getOrNull(index)
+    val programme = channel?.let { state.programmes[it.channelId]?.firstOrNull { slot ->
+        state.nowEpochMs >= slot.startUtcMs && state.nowEpochMs < slot.endUtcMs
+    } }
+    val canSwitch = index >= 0 && state.channels.size > 1
+    fun switchBy(delta: Int) {
+        if (canSwitch) preview(state.channels[(index + delta + state.channels.size) % state.channels.size])
+    }
+    return PlayerContentContext.Live(
+        channelName = channel?.displayName ?: "Live TV",
+        channelLogoUrl = channel?.logo,
+        programmeTitle = programme?.title ?: "Live Broadcast",
+        programmeStartTime = formatEpochToTime(programme?.startUtcMs),
+        programmeEndTime = formatEpochToTime(programme?.endUtcMs),
+        programmeProgress = programme?.progress,
+        hasPreviousChannel = canSwitch,
+        hasNextChannel = canSwitch,
+        onChannelsClick = close,
+        onPreviousChannel = { switchBy(-1) },
+        onNextChannel = { switchBy(1) },
+    )
+}
+
 internal fun closeLiveFullscreen(
     navController: NavHostController,
     origin: LivePlaybackOrigin,
@@ -390,11 +428,22 @@ fun WatchioNativeApp(
     onSportsRequestConsumed: () -> Unit = {},
 ) {
     val backupRecoveryStatus by container.backupRepository.recoveryStatus.collectAsStateWithLifecycle()
-    val themeState by container.settingsRepository.theme.collectAsStateWithLifecycle(initialValue = com.iamskorpz.watchioiptv.ui.theme.WatchioThemeState())
-    val activeAppearance by container.settingsRepository.activeAppearance.collectAsStateWithLifecycle(initialValue = WatchioThemeDefinition.WatchioDefault)
+    val activeAppearance = loadedAppearance(container.settingsRepository.activeAppearance) ?: return
+    val themeOwner = LocalLifecycleOwner.current
+    LaunchedEffect(themeOwner, container) {
+        val schedule = container.seasonalThemes ?: return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        themeOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) delay(schedule.refresh())
+        }
+    }
+    val themeState = remember(activeAppearance) { WatchioThemeState.fromDefinition(activeAppearance) }
     if (backupRecoveryStatus != com.iamskorpz.watchioiptv.feature.backup.BackupRecoveryStatus.READY) {
         WatchioTheme(themeState = themeState, appearance = activeAppearance) {
-            com.iamskorpz.watchioiptv.feature.backup.BackupRecoveryGate(backupRecoveryStatus)
+            Box(Modifier.fillMaxSize()) {
+                WatchioAppBackground(activeAppearance, allowMotion = false)
+                com.iamskorpz.watchioiptv.feature.backup.BackupRecoveryGate(backupRecoveryStatus)
+            }
         }
         return
     }
@@ -496,7 +545,9 @@ fun WatchioNativeApp(
     }
     WatchioTheme(themeState = themeState, appearance = activeAppearance) {
         Box(Modifier.fillMaxSize()) {
-        WatchioAppBackground(activeAppearance)
+        val backgroundRoute = currentBackStackEntry?.destination?.route
+        WatchioAppBackground(activeAppearance, home = backgroundRoute == "home", allowMotion = backgroundRoute != null &&
+            !backgroundRoute.contains("/player/") && !backgroundRoute.startsWith("live/fullscreen"))
         NavHost(
             navController = navController,
             startDestination = "bootstrap",
@@ -1154,43 +1205,79 @@ fun WatchioNativeApp(
             ) { backStackEntry ->
                 val playbackOrigin = livePlaybackOrigin(backStackEntry.arguments?.getString("origin"))
                 val closeGuard = remember(backStackEntry.id) { LivePlaybackCloseGuard() }
-                val liveBackStackEntry = remember(backStackEntry) {
-                    runCatching { navController.getBackStackEntry("live") }.getOrNull()
-                        ?: runCatching { navController.previousBackStackEntry }.getOrNull()
-                }
-                val liveViewModel: LiveTvViewModel = if (liveBackStackEntry != null) {
-                    viewModel(viewModelStoreOwner = liveBackStackEntry, factory = liveTvFactory(container))
-                } else {
-                    viewModel(factory = liveTvFactory(container))
-                }
-                val liveState by liveViewModel.uiState.collectAsStateWithLifecycle()
                 val playerState by container.playerManager.state.collectAsStateWithLifecycle()
                 val playerSettings by container.settingsRepository.playerSettings.collectAsStateWithLifecycle(initialValue = com.iamskorpz.watchioiptv.domain.repository.PlayerSettings())
-                PlaybackBackgroundHandler(
-                    onBackground = liveViewModel::pauseForBackground,
-                    setHandler = { backgroundPlaybackHandler = it },
-                )
-                val selected = liveState.selectedChannel
-                val nowNext = liveState.nowNext
-                val contentContext = PlayerContentContext.Live(
-                    channelName = selected?.name ?: "Live TV",
-                    channelLogoUrl = selected?.logoUrl,
-                    programmeTitle = nowNext.currentTitle ?: "Live Broadcast",
-                    programmeStartTime = formatEpochToTime(nowNext.currentStartEpochMs),
-                    programmeEndTime = formatEpochToTime(nowNext.currentEndEpochMs),
-                    programmeProgress = nowNext.progress,
-                    hasPreviousChannel = liveViewModel.hasPreviousChannel(),
-                    hasNextChannel = liveViewModel.hasNextChannel(),
-                    onChannelsClick = { navController.popBackStack() },
-                    onPreviousChannel = liveViewModel::selectPreviousChannel,
-                    onNextChannel = liveViewModel::selectNextChannel,
-                )
+                // Guide already owns the shared stream. Creating LiveTvViewModel here
+                // would autoplay the remembered Live TV channel over the preview.
+                val onPlayPause: () -> Unit
+                val contentContext = if (playbackOrigin == LivePlaybackOrigin.TvGuide) {
+                    val guideEntry = remember(backStackEntry) {
+                        navController.previousBackStackEntry?.takeIf {
+                            it.destination.route == "tv-guide?categoryId={categoryId}"
+                        }
+                    }
+                    if (guideEntry == null) {
+                        LaunchedEffect(backStackEntry) { closeLiveFullscreen(navController, playbackOrigin) }
+                        return@composable
+                    }
+                    val guide: TvGuideViewModel = viewModel(
+                        viewModelStoreOwner = guideEntry,
+                        factory = tvGuideFactory(container, guideEntry.arguments?.getString("categoryId")),
+                    )
+                    val state by guide.state.collectAsStateWithLifecycle()
+                    // Process recreation can restore the route without a player session.
+                    if (state.previewChannelId == null) {
+                        LaunchedEffect(backStackEntry) { closeLiveFullscreen(navController, playbackOrigin) }
+                        return@composable
+                    }
+                    PlaybackBackgroundHandler(
+                        onBackground = guide::leaveGuide,
+                        setHandler = { backgroundPlaybackHandler = it },
+                    )
+                    onPlayPause = {
+                        if (container.playerManager.state.value is com.iamskorpz.watchioiptv.core.player.WatchioPlayerState.Playing) {
+                            container.playerManager.pause()
+                        } else container.playerManager.play()
+                    }
+                    guideFullscreenContext(state, guide::previewChannel) { navController.popBackStack() }
+                } else {
+                    val liveBackStackEntry = remember(backStackEntry) {
+                        runCatching { navController.getBackStackEntry("live") }.getOrNull()
+                            ?: runCatching { navController.previousBackStackEntry }.getOrNull()
+                    }
+                    val liveViewModel: LiveTvViewModel = if (liveBackStackEntry != null) {
+                        viewModel(viewModelStoreOwner = liveBackStackEntry, factory = liveTvFactory(container))
+                    } else {
+                        viewModel(factory = liveTvFactory(container))
+                    }
+                    val liveState by liveViewModel.uiState.collectAsStateWithLifecycle()
+                    PlaybackBackgroundHandler(
+                        onBackground = liveViewModel::pauseForBackground,
+                        setHandler = { backgroundPlaybackHandler = it },
+                    )
+                    val selected = liveState.selectedChannel
+                    val nowNext = liveState.nowNext
+                    onPlayPause = liveViewModel::playPause
+                    PlayerContentContext.Live(
+                        channelName = selected?.name ?: "Live TV",
+                        channelLogoUrl = selected?.logoUrl,
+                        programmeTitle = nowNext.currentTitle ?: "Live Broadcast",
+                        programmeStartTime = formatEpochToTime(nowNext.currentStartEpochMs),
+                        programmeEndTime = formatEpochToTime(nowNext.currentEndEpochMs),
+                        programmeProgress = nowNext.progress,
+                        hasPreviousChannel = liveViewModel.hasPreviousChannel(),
+                        hasNextChannel = liveViewModel.hasNextChannel(),
+                        onChannelsClick = { navController.popBackStack() },
+                        onPreviousChannel = liveViewModel::selectPreviousChannel,
+                        onNextChannel = liveViewModel::selectNextChannel,
+                    )
+                }
                 WatchioFullscreenPlayerScreen(
                     playerState = playerState,
                     playerSettings = playerSettings,
                     playerManager = container.playerManager,
                     contentContext = contentContext,
-                    onPlayPause = liveViewModel::playPause,
+                    onPlayPause = onPlayPause,
                     onSeek = { delta -> container.playerManager.seekBy(delta) },
                     onRestart = container.playerManager::restart,
                     onRetry = container.playerManager::retry,
@@ -1959,23 +2046,24 @@ internal fun ProviderManagementScreen(
     val firstFocus = remember { FocusRequester() }
     BackHandler(onBack = onBack)
     Column(
-        modifier = Modifier.fillMaxSize().background(watchioScreenBackgroundColor()).padding(32.dp),
+        modifier = Modifier.fillMaxSize().background(watchioScreenBackgroundColor()).padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         WatchioPageHeader(title = "PROVIDER MANAGEMENT", onBack = onBack, testTagPrefix = "providers")
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            val compact = maxWidth < 600.dp
-            val columns = if (compact) 1 else 2
+            val compact = maxWidth < 400.dp
+            val stackAddActions = maxWidth < 720.dp
+            val columns = if (maxWidth < 840.dp) 1 else 2
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.widthIn(max = 1050.dp).fillMaxSize().align(Alignment.TopCenter).testTag("provider-management-content"),
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column {
                         Text(state.message ?: "Manage your providers", color = colors.textSecondary)
-                        Spacer(Modifier.height(20.dp))
-                        Text("SAVED PROVIDERS", color = colors.textPrimary, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        SettingsHeading("SAVED PROVIDERS", WatchioIconKind.Provider)
                     }
                 }
                 if (state.providers.isEmpty()) {
@@ -2005,18 +2093,18 @@ internal fun ProviderManagementScreen(
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column {
                         Spacer(Modifier.height(4.dp))
-                        Text("ADD PROVIDER", color = colors.textPrimary, fontWeight = FontWeight.Bold)
+                        SettingsHeading("ADD PROVIDER", WatchioIconKind.Provider)
                         Spacer(Modifier.height(10.dp))
-                        if (compact) {
+                        if (stackAddActions) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ProviderAddOption("Xtream", "Account login", colors.seriesAccent, onAddXtreamProvider, Modifier.testTag("providers-add-xtream"))
-                                ProviderAddOption("M3U URL", "Playlist link", colors.liveTvAccent, onAddM3uUrlProvider, Modifier.testTag("providers-add-m3u-url"))
-                                ProviderAddOption("Local M3U", "Device file", colors.moviesAccent, onAddM3uFileProvider, Modifier.testTag("providers-add-m3u-file"))
+                                ProviderAddOption("Xtream", "Account login", onAddXtreamProvider, Modifier.testTag("providers-add-xtream"))
+                                ProviderAddOption("M3U URL", "Playlist link", onAddM3uUrlProvider, Modifier.testTag("providers-add-m3u-url"))
+                                ProviderAddOption("Local M3U", "Device file", onAddM3uFileProvider, Modifier.testTag("providers-add-m3u-file"))
                             }
                         } else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            ProviderAddOption("Xtream", "Account login", colors.seriesAccent, onAddXtreamProvider, Modifier.weight(1f).testTag("providers-add-xtream"))
-                            ProviderAddOption("M3U URL", "Playlist link", colors.liveTvAccent, onAddM3uUrlProvider, Modifier.weight(1f).testTag("providers-add-m3u-url"))
-                            ProviderAddOption("Local M3U", "Device file", colors.moviesAccent, onAddM3uFileProvider, Modifier.weight(1f).testTag("providers-add-m3u-file"))
+                            ProviderAddOption("Xtream", "Account login", onAddXtreamProvider, Modifier.weight(1f).testTag("providers-add-xtream"))
+                            ProviderAddOption("M3U URL", "Playlist link", onAddM3uUrlProvider, Modifier.weight(1f).testTag("providers-add-m3u-url"))
+                            ProviderAddOption("Local M3U", "Device file", onAddM3uFileProvider, Modifier.weight(1f).testTag("providers-add-m3u-file"))
                         }
                     }
                 }
@@ -2061,7 +2149,7 @@ private fun ProviderCard(
     LaunchedEffect(focusRequester) {
         focusRequester?.requestFocus()
     }
-    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(colors.surfaceCard).border(1.dp, if (selected) colors.focusGlow else colors.surfaceElevated, RoundedCornerShape(16.dp)).padding(12.dp)) {
+    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(colors.surfaceCard).border(1.dp, if (selected) colors.focusGlow else colors.surfaceElevated, RoundedCornerShape(16.dp)).padding(8.dp)) {
         WatchioCard(
             modifier = Modifier.fillMaxWidth().testTag("provider-select-${row.provider.id.value}"),
             focusRequester = focusRequester,
@@ -2071,25 +2159,28 @@ private fun ProviderCard(
             contentDescription = "Select ${row.provider.displayName}",
             onClick = onSelect,
         ) {
-            Column(Modifier.fillMaxWidth().padding(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(row.provider.displayName, color = colors.textPrimary, style = LocalWatchioTypography.current.cardTitle, fontWeight = FontWeight.Bold)
-                if (selected) Text("Selected", color = colors.seriesAccent, style = LocalWatchioTypography.current.label)
-            }
-            Text(row.typeLabel, color = colors.textMuted)
-            if (row.provider.id.value.startsWith("xtream-managed-") && activeServerLabel != null) {
-                Text("$activeServerLabel selected", color = colors.textSecondary)
-                providerHealth?.let { health ->
-                    Text("Connection: ${health.connectivity.toDisplayLabel()}", color = colors.textMuted)
-                    Text("Account: ${row.accountState.toDisplayLabel()}", color = colors.textMuted)
-                    Text("Streaming: ${health.streaming.toDisplayLabel()}", color = colors.textMuted)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SettingsHeading(row.provider.displayName, WatchioIconKind.Provider, Modifier.weight(1f))
+                    if (selected) Text("Selected", color = colors.textPrimary, fontWeight = FontWeight.Bold)
                 }
-            }
-            Text("Live ${row.liveCount}  Movies ${row.movieCount}  Series ${row.seriesCount}", color = colors.textSecondary)
-            Text(row.refreshState, color = colors.textMuted)
+                val detail = LocalWatchioTypography.current.label
+                Text(row.typeLabel, color = colors.textSecondary, style = detail)
+                if (row.provider.id.value.startsWith("xtream-managed-") && activeServerLabel != null) {
+                    Text("$activeServerLabel selected", color = colors.textSecondary, style = detail)
+                    providerHealth?.let { health ->
+                        Text("Account: ${row.accountState.toDisplayLabel()}", color = colors.textPrimary, style = detail)
+                        Text("Connection: ${health.connectivity.toDisplayLabel()}  ·  Streaming: ${health.streaming.toDisplayLabel()}",
+                            color = colors.textSecondary, style = detail)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 5.dp), color = colors.textPrimary.copy(alpha = 0.15f))
+                Text("Live ${row.liveCount}  ·  Movies ${row.movieCount}  ·  Series ${row.seriesCount}",
+                    color = colors.textPrimary, style = detail)
+                Text(row.refreshState, color = colors.textSecondary, style = detail)
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         if (compact) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 WatchioButton(if (refreshing) "Refreshing..." else "Refresh", onRefresh, variant = WatchioButtonVariant.CompactAction, modifier = Modifier.fillMaxWidth().height(48.dp).testTag("provider-refresh-${row.provider.id.value}"), loading = refreshing)
@@ -2147,8 +2238,8 @@ private fun com.iamskorpz.watchioiptv.data.xtream.ProviderStreaming.toDisplayLab
 }
 
 @Composable
-private fun ProviderAddOption(title: String, subtitle: String, accent: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    WatchioFocusableCard("$title\n$subtitle", accent = accent, onClick = onClick, modifier = modifier.height(88.dp))
+private fun ProviderAddOption(title: String, subtitle: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    SettingsRow(title, WatchioIconKind.Provider, modifier, subtitle = subtitle, onClick = onClick)
 }
 
 @Composable
@@ -2275,11 +2366,11 @@ internal fun XtreamProviderScreen(
                 )
                 state.errorMessage?.let {
                     Spacer(Modifier.height(10.dp))
-                    Text(it, color = Color(0xFFFF6B7A), style = type.body, modifier = Modifier.fillMaxWidth().testTag("xtream-error"))
+                    Text(it, color = colors.textPrimary, style = type.body, modifier = Modifier.fillMaxWidth().testTag("xtream-error"))
                 }
                 if (state.importState is XtreamImportState.Failure) {
                     Spacer(Modifier.height(10.dp))
-                    Text(state.importState.message, color = Color(0xFFFF6B7A), style = type.body, modifier = Modifier.fillMaxWidth())
+                    Text(state.importState.message, color = colors.textPrimary, style = type.body, modifier = Modifier.fillMaxWidth())
                 }
                 Spacer(Modifier.height(10.dp))
                 XtreamLoginAction(
@@ -2318,6 +2409,18 @@ internal fun XtreamProviderScreen(
             }
         }
     }
+}
+
+// Do not paint a default-themed screen before DataStore resolves the saved preset.
+@Composable
+internal fun loadedAppearance(source: Flow<WatchioThemeDefinition>): WatchioThemeDefinition? {
+    val appearance = remember(source) {
+        source.catch { failure ->
+            if (failure !is java.io.IOException) throw failure
+            emit(WatchioThemeDefinition.WatchioDefault)
+        }
+    }
+    return appearance.collectAsStateWithLifecycle(initialValue = null).value
 }
 
 @Composable
@@ -2460,19 +2563,20 @@ private fun QuickLoginScreen(
             nowEpochMs = System.currentTimeMillis()
         }
     }
-    ProviderFormContainer {
-        Text("QUICK LOGIN", color = colors.textPrimary, fontWeight = FontWeight.Bold)
+    @Composable
+    fun Instructions() {
+        SettingsHeading("QUICK LOGIN", WatchioIconKind.QuickLogin)
         Text(
             if (isPhone) "Scan QR code shown on your TV." else "Use Watchio on your phone to scan this code.",
             color = colors.textSecondary,
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(8.dp))
         if (isPhone) {
             Text("Your password never appears in QR code.", color = colors.textMuted)
-            Spacer(Modifier.height(20.dp))
-            WatchioFocusableCard(
+            Spacer(Modifier.height(8.dp))
+            SettingsRow(
                 title = if (state.isBusy) "Sending login..." else "Scan TV QR Code",
-                accent = colors.seriesAccent,
+                icon = WatchioIconKind.QuickLogin,
                 onClick = {
                     if (!state.isBusy) {
                         val options = GmsBarcodeScannerOptions.Builder()
@@ -2488,29 +2592,46 @@ private fun QuickLoginScreen(
                 modifier = Modifier.bringIntoViewOnFocus(),
             )
         } else {
-            state.invitation?.let { invitation ->
-                QuickLoginQrCode(invitation, modifier = Modifier.align(Alignment.CenterHorizontally).size(260.dp).background(Color.White).padding(12.dp))
-                Spacer(Modifier.height(16.dp))
-            }
             state.expiresAtEpochMs?.let { expiresAtEpochMs ->
                 Text("QR expires in ${formatQuickLoginRemaining(expiresAtEpochMs - nowEpochMs)}", color = colors.textMuted)
             }
             if (state.isBusy) CircularProgressIndicator(color = colors.seriesAccent)
             if (state.invitation == null && state.errorMessage != null) {
-                Spacer(Modifier.height(16.dp))
-                WatchioFocusableCard("Start New Code", accent = colors.seriesAccent, onClick = onStartTvPairing, modifier = Modifier.bringIntoViewOnFocus())
+                Spacer(Modifier.height(8.dp))
+                SettingsRow("Start New Code", WatchioIconKind.QuickLogin, Modifier.bringIntoViewOnFocus(), onClick = onStartTvPairing)
             }
         }
         if (state.status.isNotBlank()) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
             Text(state.status, color = colors.textSecondary)
         }
         state.errorMessage?.let {
             Spacer(Modifier.height(12.dp))
             Text(it, color = colors.liveTvAccent)
         }
-        Spacer(Modifier.height(24.dp))
-        WatchioFocusableCard("Back", accent = colors.focusGlow, onClick = onBack, modifier = Modifier.bringIntoViewOnFocus())
+        Spacer(Modifier.height(10.dp))
+        SettingsRow("Back", WatchioIconKind.Back, Modifier.bringIntoViewOnFocus(), onClick = onBack)
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(watchioScreenBackgroundColor()).padding(16.dp)) {
+        val invitation = state.invitation.takeUnless { isPhone }
+        val stackedEdge = minOf(maxWidth, 280.dp)
+        val scroll = rememberScrollState()
+        if (invitation != null && maxWidth >= 560.dp && maxHeight >= 212.dp) {
+            val edge = minOf(maxHeight, maxWidth * 0.46f, 340.dp)
+            Row(Modifier.align(Alignment.Center).widthIn(max = 850.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                QuickLoginQrCode(invitation, Modifier.size(edge).background(Color.White).padding(8.dp))
+                Column(Modifier.weight(1f).verticalScroll(scroll)) { Instructions() }
+            }
+        } else {
+            Column(Modifier.align(Alignment.Center).widthIn(max = 480.dp).fillMaxWidth().verticalScroll(scroll)) {
+                invitation?.let {
+                    QuickLoginQrCode(it, Modifier.align(Alignment.CenterHorizontally)
+                        .size(stackedEdge).background(Color.White).padding(8.dp))
+                }
+                Instructions()
+            }
+        }
     }
 }
 
@@ -3007,10 +3128,12 @@ private fun HomePrimaryCard(
     val spacing = LocalWatchioSpacing.current
     val type = LocalWatchioTypography.current
     val controlShape = RoundedCornerShape(LocalWatchioAppearance.current.controls.cornerRadiusDp.dp)
+    val festive = LocalWatchioAppearance.current.id == WatchioBuiltInThemes.NewYearsEve.id
     WatchioCard(
         modifier = modifier
             .focusProperties { down = refreshFocusRequester }
-            .shadow(10.dp, controlShape, clip = false),
+            .shadow(if (festive) 0.dp else 10.dp, controlShape, clip = false),
+        backgroundAlpha = if (festive) NewYearHomeOpacity else null,
         accent = action.accent,
         surfaceRole = WatchioSurfaceRole.Control,
         focusRequester = cardFocusRequester,
@@ -3025,11 +3148,12 @@ private fun HomePrimaryCard(
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            colors.surfaceCard.copy(alpha = 0.72f),
-                            colors.surfaceElevated.copy(alpha = 0.88f),
+                            colors.surfaceCard.copy(alpha = if (festive) 0.12f else 0.72f),
+                            colors.surfaceElevated.copy(alpha = if (festive) 0.24f else 0.88f),
                         ),
                     ),
-                ),
+                )
+                .newYearHomeTrim(festive),
         ) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(top = spacing.lg),
@@ -3178,8 +3302,10 @@ private fun HomeSecondaryPill(action: HomeAction, modifier: Modifier = Modifier)
     val colors = LocalWatchioColors.current
     val spacing = LocalWatchioSpacing.current
     val type = LocalWatchioTypography.current
+    val festive = LocalWatchioAppearance.current.id == WatchioBuiltInThemes.NewYearsEve.id
     WatchioCard(
         modifier = modifier,
+        backgroundAlpha = if (festive) NewYearHomeOpacity else null,
         surfaceRole = com.iamskorpz.watchioiptv.ui.components.WatchioSurfaceRole.Control,
         accent = action.accent,
         minWidth = 0.dp,
@@ -3188,7 +3314,7 @@ private fun HomeSecondaryPill(action: HomeAction, modifier: Modifier = Modifier)
         onClick = action.onClick,
     ) {
         Row(
-            modifier = Modifier.fillMaxSize().padding(spacing.md),
+            modifier = Modifier.fillMaxSize().newYearHomeTrim(festive).padding(spacing.md),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -3457,21 +3583,25 @@ private fun SettingsRootScreen(
                 }
                 LazyVerticalGrid(
                     state = grid,
-                    columns = GridCells.Fixed(when { width >= 800 -> 3; width >= 560 -> 2; else -> 1 }),
+                    columns = GridCells.Fixed(when { page != null -> 1; width >= 800 -> 3; width >= 560 -> 2; else -> 1 }),
                     modifier = Modifier.weight(1f).fillMaxWidth().testTag("settings-category-grid"),
                     horizontalArrangement = Arrangement.spacedBy(spacing.lg),
                     verticalArrangement = Arrangement.spacedBy(spacing.lg),
                 ) {
                     items(categories, key = { it.testTag }) { category ->
-                        SettingsCategoryCard(
-                            category = category.copy(onClick = {
-                                if (page == null) rootTarget = category.testTag else panelTarget = category.testTag
+                        val targetModifier = if (category == categories[index]) Modifier.focusRequester(focus) else Modifier
+                        if (page == null) {
+                            SettingsCategoryCard(
+                                category.copy(onClick = { rootTarget = category.testTag; category.onClick() }),
+                                Modifier.height(148.dp).then(targetModifier),
+                            )
+                        } else {
+                            SettingsRow(category.title, category.icon, targetModifier.testTag(category.testTag),
+                                subtitle = category.subtitle) {
+                                panelTarget = category.testTag
                                 category.onClick()
-                            }),
-                            modifier = Modifier.height(148.dp).then(
-                                if (category == categories[index]) Modifier.focusRequester(focus) else Modifier,
-                            ),
-                        )
+                            }
+                        }
                     }
                 }
             }
@@ -3523,8 +3653,8 @@ private fun SettingsDetailScreen(title: String, onBack: () -> Unit, content: @Co
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 34.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             SettingsHeader(title = title.uppercase(), onBack = onBack)
             Spacer(Modifier.height(8.dp))
@@ -3543,7 +3673,7 @@ private fun SettingsPlaceholderScreen(title: String, message: String, onBack: ()
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Text(title, color = colors.textPrimary, style = type.screenTitle, fontWeight = FontWeight.Bold)
+            SettingsHeading(title, WatchioIconKind.Parental)
             Text(message, color = colors.textSecondary, style = type.body)
         }
     }
@@ -3801,7 +3931,7 @@ private fun AccountInformationContent(state: AccountInformationUiState) {
         modifier = Modifier
             .fillMaxWidth()
             .testTag("account-information-content"),
-        verticalArrangement = Arrangement.spacedBy(spacing.md),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         WatchioCard(
             modifier = Modifier
@@ -3809,18 +3939,20 @@ private fun AccountInformationContent(state: AccountInformationUiState) {
                 .testTag("account-status-card"),
             accent = if (state.accountStatus == "Active") colors.liveTvAccent else colors.moviesAccent,
             minWidth = 0.dp,
-            minHeight = 112.dp,
+            minHeight = 0.dp,
             contentDescription = "Account Status ${state.accountStatus}",
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(colors.surfaceCard.copy(alpha = 0.78f), colors.surfaceElevated.copy(alpha = 0.88f))))
-                    .padding(spacing.lg),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(spacing.xs),
             ) {
-                Text("Account Status", color = colors.textSecondary, style = type.label)
-                Text(state.accountStatus, color = colors.textPrimary, style = type.screenTitle, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SettingsHeading("Account Status", WatchioIconKind.Account, Modifier.weight(1f))
+                    Text(state.accountStatus, color = colors.textPrimary, style = type.body, fontWeight = FontWeight.Bold)
+                }
                 state.unavailableReason?.let {
                     Text(it, color = colors.textMuted, style = type.body)
                 }
@@ -3829,12 +3961,12 @@ private fun AccountInformationContent(state: AccountInformationUiState) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val twoColumns = maxWidth >= 760.dp
             if (twoColumns) {
-                Row(horizontalArrangement = Arrangement.spacedBy(spacing.md)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AccountInfoSection("ACCOUNT", accountRows(state), Modifier.weight(1f))
                     AccountInfoSection("CONNECTIONS", connectionRows(state), Modifier.weight(1f))
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(spacing.md)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AccountInfoSection("ACCOUNT", accountRows(state), Modifier.fillMaxWidth())
                     AccountInfoSection("CONNECTIONS", connectionRows(state), Modifier.fillMaxWidth())
                 }
@@ -3860,14 +3992,19 @@ private fun AccountInfoSection(title: String, rows: List<Pair<String, String>>, 
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.surfaceCard.copy(alpha = 0.72f))
-                .padding(spacing.lg),
-            verticalArrangement = Arrangement.spacedBy(spacing.sm),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(title, color = colors.liveTvAccent, style = type.label, fontWeight = FontWeight.Bold)
-            rows.forEach { (label, value) ->
+            SettingsHeading(title, when (title) {
+                "CONNECTIONS" -> WatchioIconKind.Provider
+                "WATCHIO" -> WatchioIconKind.Settings
+                else -> WatchioIconKind.Account
+            })
+            rows.forEachIndexed { index, (label, value) ->
+                if (index > 0) HorizontalDivider(color = colors.textPrimary.copy(alpha = 0.12f))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(label, color = colors.textSecondary, style = type.body, modifier = Modifier.weight(0.45f))
@@ -3875,8 +4012,8 @@ private fun AccountInfoSection(title: String, rows: List<Pair<String, String>>, 
                         value,
                         color = colors.textPrimary,
                         style = type.body,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(0.55f),
                     )
                 }
@@ -3972,55 +4109,33 @@ private fun InputModeSettingsContent(
     val colors = LocalWatchioColors.current
     val context = LocalContext.current
     val detection = remember(context) { context.detectDeviceInput() }
-    Text("Input mode", color = colors.textPrimary, fontWeight = FontWeight.Bold)
+    ChoiceSettingRow("Input mode", "input-mode", InputMode.entries, state.inputMode,
+        { it.label() }, { it.name }, onInputMode, icon = WatchioIconKind.InputMode)
     Text("Detected: ${detection.label()}", color = colors.textSecondary)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = if (maxWidth < 720.dp) 2 else InputMode.entries.size
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            InputMode.entries.chunked(columns).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    row.forEach { mode ->
-                        val selected = mode == state.inputMode
-                        WatchioFocusableCard(
-                            title = if (selected) "Selected\n${mode.label()}" else mode.label(),
-                            accent = if (selected) colors.focusGlow else colors.seriesAccent,
-                            onClick = { onInputMode(mode) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
-    }
 }
 
 @Composable
-private fun StreamFormatSettingsContent(
+internal fun StreamFormatSettingsContent(
     state: SettingsUiState,
     onStreamFormat: (StreamFormat) -> Unit,
 ) {
     val colors = LocalWatchioColors.current
-    Text("Stream format", color = colors.textPrimary, fontWeight = FontWeight.Bold)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = if (maxWidth < 720.dp) 2 else StreamFormat.entries.size
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            StreamFormat.entries.chunked(columns).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    row.forEach { format ->
-                        val selected = format == state.streamFormat
-                        WatchioFocusableCard(
-                            title = if (selected) "Selected\n${format.label()}" else format.label(),
-                            accent = if (selected) colors.focusGlow else colors.liveTvAccent,
-                            onClick = { onStreamFormat(format) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                }
+    SettingsHeading("Xtream Live TV", WatchioIconKind.StreamFormat)
+    Column(Modifier.fillMaxWidth().selectableGroup().testTag("stream-format"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        StreamFormat.entries.forEach { format ->
+            val description = when (format) {
+                StreamFormat.Auto -> "Default · Uses MPEG transport stream (TS)."
+                StreamFormat.Ts -> "Request a direct MPEG transport stream (.ts)."
+                StreamFormat.Hls -> "Request an HLS playlist (.m3u8) if supported by your provider."
             }
+            SettingsRow(format.label(), WatchioIconKind.StreamFormat,
+                Modifier.testTag("stream-format-${format.name}"), subtitle = description,
+                chosen = format == state.streamFormat) { onStreamFormat(format) }
         }
     }
+    Text("M3U playlists, movies and series keep their original formats.",
+        color = LocalWatchioColors.current.textSecondary)
 }
 
 @Composable
@@ -4038,7 +4153,7 @@ private fun PlayerSettingsContent(
 ) {
     val settings = state.playerSettings
     Column(
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.fillMaxWidth().testTag("player-settings-content"),
     ) {
         SettingsSection("PLAYBACK")
@@ -4124,81 +4239,55 @@ private fun PlayerSettingsContent(
 
 @Composable
 private fun SettingsSection(title: String) {
-    Text(title, color = LocalWatchioColors.current.textPrimary, fontWeight = FontWeight.Bold)
+    SettingsHeading(title, when (title) {
+        "CONTROLS" -> WatchioIconKind.InputMode
+        "RECOVERY" -> WatchioIconKind.Updates
+        "VIDEO" -> WatchioIconKind.StreamFormat
+        else -> WatchioIconKind.Player
+    })
 }
 
 @Composable
 private fun BooleanSettingCard(title: String, description: String, checked: Boolean, onClick: () -> Unit) {
-    val colors = LocalWatchioColors.current
-    WatchioCard(
-        contentDescription = title,
-        accent = if (checked) LocalWatchioColors.current.liveTvAccent else LocalWatchioColors.current.focusGlow,
-        selected = checked,
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().testTag("player-setting-${title.lowercase().replace(" ", "-")}"),
-    ) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
-            Text("$title: ${if (checked) "ON" else "OFF"}", color = colors.textPrimary, fontWeight = FontWeight.Bold)
-            Text(description, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-    }
+    SettingsRow(title, WatchioIconKind.Player,
+        Modifier.testTag("player-setting-${title.lowercase().replace(" ", "-")}"),
+        subtitle = description, checked = checked, onClick = onClick)
 }
 
 @Composable
-private fun <T> ChoiceSettingRow(
+internal fun <T : Any> ChoiceSettingRow(
     title: String,
     tagPrefix: String,
     choices: List<T>,
-    selected: T,
+    selected: T?,
     label: (T) -> String,
     tagValue: (T) -> String,
     onSelect: (T) -> Unit,
     enabled: Boolean = true,
+    icon: WatchioIconKind = WatchioIconKind.Player,
 ) {
-    val colors = LocalWatchioColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        Text(title, color = if (enabled) colors.textPrimary else colors.textMuted, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            choices.forEach { choice ->
-                WatchioChoiceCard(
-                    label = label(choice),
-                    selected = choice == selected,
-                    enabled = enabled,
-                    onClick = { onSelect(choice) },
-                    modifier = Modifier.weight(1f).testTag("$tagPrefix-${tagValue(choice)}"),
-                )
+    var open by rememberSaveable(enabled) { mutableStateOf(false) }
+    SettingsRow(title, icon, Modifier.testTag(tagPrefix), value = selected?.let(label) ?: "Default", enabled = enabled,
+        expanded = open) { open = true }
+    if (open) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { open = false }) {
+            SettingsSurface {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsHeading(title, icon, ink = androidx.compose.material3.LocalContentColor.current)
+                    val focus = remember { FocusRequester() }
+                    val initial = remember { selected?.takeIf { it in choices } ?: choices.firstOrNull() }
+                    choices.forEach { choice ->
+                        SettingsRow(label(choice), icon, Modifier.testTag("$tagPrefix-${tagValue(choice)}")
+                            .then(if (choice == initial) Modifier.focusRequester(focus) else Modifier),
+                            chosen = choice == selected) {
+                            open = false
+                            onSelect(choice)
+                        }
+                    }
+                    if (initial != null) LaunchedEffect(Unit) { focus.requestFocus() }
+                }
             }
-        }
-    }
-}
-
-@Composable
-private fun WatchioChoiceCard(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalWatchioColors.current
-    WatchioCard(
-        contentDescription = "$label ${if (selected) "selected" else "not selected"}",
-        accent = if (selected) colors.seriesAccent else colors.focusGlow,
-        selected = selected,
-        enabled = enabled,
-        minWidth = 0.dp,
-        minHeight = 54.dp,
-        onClick = onClick,
-        modifier = modifier.semantics { this.selected = selected },
-    ) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
-            Text(
-                label,
-                color = if (enabled) colors.textPrimary else colors.textMuted,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -4212,50 +4301,20 @@ internal fun EpgSettingsContent(
     onRefreshEpgNow: () -> Unit,
 ) {
     val colors = LocalWatchioColors.current
-    ChoiceSettingRow(
-        title = "Automatic Content Refresh",
-        tagPrefix = "automatic-content-refresh",
-        choices = listOf(true, false),
-        selected = state.automaticContentRefreshEnabled,
-        label = { if (it) "ON" else "OFF" },
-        tagValue = { if (it) "on" else "off" },
-        onSelect = onAutomaticContentRefresh,
-    )
-    Spacer(Modifier.height(8.dp))
-    Text("TV Guide / EPG", color = colors.textPrimary, fontWeight = FontWeight.Bold)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-        WatchioFocusableCard(
-            title = if (state.epgAutoRefreshEnabled) "Selected\nAuto Refresh On" else "Auto Refresh On",
-            accent = if (state.epgAutoRefreshEnabled) colors.focusGlow else colors.liveTvAccent,
-            onClick = { onEpgAutoRefresh(true) },
-            modifier = Modifier.weight(1f),
-        )
-        WatchioFocusableCard(
-            title = if (!state.epgAutoRefreshEnabled) "Selected\nAuto Refresh Off" else "Auto Refresh Off",
-            accent = if (!state.epgAutoRefreshEnabled) colors.focusGlow else colors.seriesAccent,
-            onClick = { onEpgAutoRefresh(false) },
-            modifier = Modifier.weight(1f),
-        )
+    SettingsHeading("CATALOGUE", WatchioIconKind.Updates)
+    SettingsRow("Automatic Content Refresh", WatchioIconKind.Updates,
+        Modifier.testTag("automatic-content-refresh"), checked = state.automaticContentRefreshEnabled) {
+        onAutomaticContentRefresh(!state.automaticContentRefreshEnabled)
     }
-    Text("Refresh interval", color = colors.textMuted)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-        EpgRefreshInterval.entries.forEach { interval ->
-            val selected = interval == state.epgRefreshInterval
-            WatchioFocusableCard(
-                title = if (selected) "Selected\n${interval.label}" else interval.label,
-                accent = if (selected) colors.focusGlow else colors.liveTvAccent,
-                onClick = { onEpgRefreshInterval(interval) },
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-    Text("Last successful refresh: ${formatEpgRefreshTime(state.lastSuccessfulEpgRefreshEpochMs)}", color = colors.textSecondary)
-    state.epgRefreshMessage?.let { Text(it, color = colors.textMuted) }
-    WatchioFocusableCard(
-        title = if (state.epgRefreshing) "Refreshing..." else "Refresh Now",
-        accent = colors.liveTvAccent,
-        onClick = onRefreshEpgNow,
-    )
+    SettingsHeading("TV Guide / EPG", WatchioIconKind.Guide)
+    SettingsRow("Auto Refresh", WatchioIconKind.Guide, Modifier.testTag("epg-auto-refresh"),
+        checked = state.epgAutoRefreshEnabled) { onEpgAutoRefresh(!state.epgAutoRefreshEnabled) }
+    ChoiceSettingRow("Refresh interval", "epg-interval", EpgRefreshInterval.entries, state.epgRefreshInterval,
+        { it.label }, { it.name }, onEpgRefreshInterval, icon = WatchioIconKind.History)
+    SettingsRow(if (state.epgRefreshing) "Refreshing..." else "Refresh Now", WatchioIconKind.Updates,
+        subtitle = "Last successful refresh: ${formatEpgRefreshTime(state.lastSuccessfulEpgRefreshEpochMs)}",
+        onClick = onRefreshEpgNow)
+    state.epgRefreshMessage?.let { Text(it, color = colors.textPrimary) }
 }
 
 @Composable
@@ -4311,36 +4370,89 @@ private fun ContentUpdateOptions(container: AppContainer) {
     val id by settings.selectedProviderId.collectAsStateWithLifecycle(initialValue = null)
     var work by remember(id) { mutableStateOf<Preparation?>(null) }
     @Composable fun toggle(title: String, tag: String, value: Boolean, update: suspend (Boolean) -> Unit) {
-        ChoiceSettingRow(title, tag, listOf(true, false), value,
-            { if (it) "ON" else "OFF" }, { it.toString() }, { scope.launch { update(it) } })
+        SettingsRow(title, WatchioIconKind.Updates, Modifier.testTag(tag), checked = value) {
+            scope.launch { update(!value) }
+        }
     }
+    id?.let { provider ->
+        val type = LocalWatchioTypography.current
+        @Composable
+        fun Status(modifier: Modifier) {
+            WatchioCard(
+                modifier = modifier.testTag("sync-status"),
+                accent = colors.seriesAccent,
+                minWidth = 0.dp,
+                minHeight = 0.dp,
+                contentDescription = "Last sync",
+            ) {
+                BoxWithConstraints(Modifier.fillMaxWidth().background(colors.surfaceCard.copy(alpha = 0.72f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    val inline = maxWidth >= 540.dp
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        SettingsHeading("LAST SYNC", WatchioIconKind.Updates)
+                        syncSections.forEachIndexed { index, section ->
+                            val time by remember(provider, section) { settings.observeSectionRefreshEpochMs(provider, section) }
+                                .collectAsStateWithLifecycle(initialValue = null)
+                            val next = if (enabled) nextRefresh(time, hours)?.let(::formatEpgRefreshTime) ?: "When available" else "Manual"
+                            val label = listOf("Live TV", "Movies", "TV Shows")[index]
+                            val lastText = "Last: ${formatEpgRefreshTime(time)}"
+                            val nextText = "Next: $next"
+                            if (index > 0) HorizontalDivider(color = colors.textPrimary.copy(alpha = 0.12f))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(label, Modifier.weight(1f), color = colors.textPrimary, style = type.body, fontWeight = FontWeight.Medium)
+                                if (inline) {
+                                    Text(lastText, Modifier.weight(2.2f), color = colors.textSecondary, style = type.body)
+                                    Text(nextText, Modifier.weight(2.2f), color = colors.textSecondary, style = type.body)
+                                } else {
+                                    Column(Modifier.weight(2.5f)) {
+                                        Text(lastText, color = colors.textSecondary, style = type.body)
+                                        Text(nextText, color = colors.textSecondary, style = type.body)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        @Composable
+        fun UpdateAction(modifier: Modifier) {
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val current = work
+                if (current == null || current.ready || current.failed) {
+                    SettingsRow("Update all content now", WatchioIconKind.Updates, onClick = {
+                        if (work == null || work?.ready == true || work?.failed == true) {
+                            work = Preparation()
+                            scope.launch { container.contentSync.prepare(provider, manual = true) { work = it } }
+                        }
+                    })
+                }
+                if (current != null) Text(if (current.failed) "Update failed at ${current.stage}. Try again." else current.stage,
+                    color = colors.textSecondary)
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= 820.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Status(Modifier.weight(1f))
+                    UpdateAction(Modifier.widthIn(max = 228.dp))
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Status(Modifier.fillMaxWidth())
+                    UpdateAction(Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+    SettingsHeading("SCHEDULE", WatchioIconKind.History)
     toggle("Automatic content updates", "sync-auto", enabled, settings::setAutomaticContentRefreshEnabled)
     ChoiceSettingRow("Refresh interval", "sync-hours", listOf(6, 12, 24, 48), hours,
-        { "${it}h" }, { it.toString() }, { scope.launch { settings.setRefreshHours(it) } }, enabled)
+        { "${it}h" }, { it.toString() }, { scope.launch { settings.setRefreshHours(it) } }, enabled, WatchioIconKind.History)
     toggle("Refresh on app startup", "sync-start", startup, settings::setRefreshOnStart)
     toggle("Automatic updates over mobile data", "sync-mobile", mobile, settings::setRefreshOnMobile)
     Text("Automatic catalogue updates wait for playback to finish. Manage guide timing in EPG Settings.",
         color = colors.textSecondary)
-    id?.let { provider ->
-        syncSections.forEachIndexed { index, section ->
-            val time by remember(provider, section) { settings.observeSectionRefreshEpochMs(provider, section) }
-                .collectAsStateWithLifecycle(initialValue = null)
-            val next = if (enabled) nextRefresh(time, hours)?.let(::formatEpgRefreshTime) ?: "When available" else "Manual"
-            val label = listOf("Live TV", "Movies", "TV Shows")[index]
-            Text("$label · Last: ${formatEpgRefreshTime(time)} · Next: $next", color = colors.textPrimary)
-        }
-        val current = work
-        if (current == null || current.ready || current.failed) {
-            WatchioFocusableCard("Update all content now", onClick = {
-                if (work == null || work?.ready == true || work?.failed == true) {
-                    work = Preparation()
-                    scope.launch { container.contentSync.prepare(provider, manual = true) { work = it } }
-                }
-            })
-        }
-        if (current != null) Text(if (current.failed) "Update failed at ${current.stage}. Try again." else current.stage,
-            color = colors.textSecondary)
-    }
 }
 
 internal enum class SettingsGroup(val label: String, val summary: String, vararg val tags: String) {

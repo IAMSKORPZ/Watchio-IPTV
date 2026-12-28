@@ -63,6 +63,10 @@ import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioRadii
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioSpacing
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioTypography
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioAppearance
+import com.iamskorpz.watchioiptv.ui.theme.BrowseLayer
+import com.iamskorpz.watchioiptv.ui.theme.WatchioBuiltInThemes
+import com.iamskorpz.watchioiptv.ui.theme.newYearHomeTrim
+import com.iamskorpz.watchioiptv.ui.theme.browseFill
 import com.iamskorpz.watchioiptv.ui.theme.toComposeColor
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clip
@@ -149,6 +153,7 @@ fun WatchioCard(
     selectedBackgroundColor: Color? = null,
     selectedOutlineColor: Color? = null,
     backgroundAlpha: Float? = null,
+    browseLayer: BrowseLayer? = null,
     interactionModifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     content: @Composable (focused: Boolean) -> Unit,
@@ -212,8 +217,12 @@ fun WatchioCard(
             selected -> selectedBackgroundColor ?: colors.selectedCardSurface
             else -> (backgroundColor ?: colors.cardSurface).copy(alpha = backgroundAlpha ?: appearance.cards.opacity)
         }
-        Box(Modifier.background(background).alpha(if (enabled) 1f else appearance.controls.disabledOpacity)) {
+        val fill = background.browseFill(appearance.id, browseLayer, focused, selected)
+        Box(Modifier.background(fill).alpha(if (enabled) 1f else appearance.controls.disabledOpacity)) {
             content(focused)
+            if (browseLayer == BrowseLayer.OuterPanel && appearance.id == WatchioBuiltInThemes.NewYearsEve.id) {
+                Box(Modifier.matchParentSize().newYearHomeTrim(true, cornerRadius, sparkles = false))
+            }
             if (borderWidth > 0.dp) {
                 Box(
                     Modifier

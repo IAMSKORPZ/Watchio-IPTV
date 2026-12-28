@@ -208,6 +208,7 @@ android {
         }
     }
 
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("themes"))
     sourceSets.getByName("providerremovaltest").apply {
         java.srcDir("src/syntheticfailovertest/java")
         assets.srcDir("src/syntheticfailovertest/assets")

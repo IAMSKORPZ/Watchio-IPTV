@@ -50,6 +50,7 @@ fun WatchioTheme(
 
     CompositionLocalProvider(
         LocalWatchioColors provides resolvedThemeState,
+        androidx.compose.material3.LocalContentColor provides resolvedThemeState.textPrimary,
         LocalWatchioAppearance provides appearance,
         LocalWatchioSpacing provides WatchioSpacing().scaled(appearance.layout.spacingScale),
         LocalWatchioRadii provides WatchioRadii(

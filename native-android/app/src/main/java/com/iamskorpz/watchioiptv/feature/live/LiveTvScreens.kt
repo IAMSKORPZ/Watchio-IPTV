@@ -86,6 +86,7 @@ import com.iamskorpz.watchioiptv.ui.icons.WatchioIconKind
 import com.iamskorpz.watchioiptv.ui.components.WatchioFocusableCard
 import com.iamskorpz.watchioiptv.ui.components.WatchioSearchTextField
 import com.iamskorpz.watchioiptv.ui.components.WatchioPageHeader
+import com.iamskorpz.watchioiptv.ui.components.rememberCategorySidebar
 import com.iamskorpz.watchioiptv.ui.components.WatchioPlayerSurface
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchLayout
 import com.iamskorpz.watchioiptv.ui.components.UnifiedSearchOverlay
@@ -95,6 +96,7 @@ import androidx.compose.ui.focus.focusProperties as categoryFocusProperties
 import com.iamskorpz.watchioiptv.ui.focus.rememberCategoryContentFocusTransferState
 import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioColors
 import com.iamskorpz.watchioiptv.ui.theme.watchioScreenBackgroundColor
+import com.iamskorpz.watchioiptv.ui.theme.BrowseLayer
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
@@ -119,7 +121,8 @@ fun LiveTvScreen(
     returningFromPlayer: Boolean = false,
 ) {
     val colors = LocalWatchioColors.current
-    val firstCategoryFocus = remember { FocusRequester() }
+    val sidebar = rememberCategorySidebar()
+    val firstCategoryFocus = sidebar.leftTarget
     val contentFocus = remember { FocusRequester() }
     val inputModeManager = LocalInputModeManager.current
     var initialFocusRequested by remember { mutableStateOf(false) }
@@ -192,6 +195,7 @@ fun LiveTvScreen(
     ) {
         Column(Modifier.fillMaxSize()) {
             LiveHeader(
+                categoryToggle = { sidebar.Toggle("live") },
                 onSearchVisible = {
                     onLiveSearch("")
                     liveSearchVisible = true
@@ -245,16 +249,18 @@ fun LiveTvScreen(
                 val compact = maxWidth < 980.dp
                 val gap = if (compact) 10.dp else 14.dp
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    CategoryPanel(
-                        state = uiState,
-                        firstFocus = firstCategoryFocus,
-                        onCategory = { category, categoryWasFocused ->
-                            initialFocusRequested = true
-                            contentFocusTransfer.onCategoryActivated(category.id, categoryWasFocused)
-                            onCategory(category)
-                        },
-                        modifier = Modifier.weight(if (compact) 0.22f else 0.22f).fillMaxHeight(),
-                    )
+                    sidebar.Rail {
+                        CategoryPanel(
+                            state = uiState,
+                            firstFocus = firstCategoryFocus,
+                            onCategory = { category, categoryWasFocused ->
+                                initialFocusRequested = true
+                                contentFocusTransfer.onCategoryActivated(category.id, categoryWasFocused)
+                                onCategory(category)
+                            },
+                            modifier = Modifier.weight(if (compact) 0.22f else 0.22f).fillMaxHeight(),
+                        )
+                    }
                     ChannelListPanel(
                         restoreRow = restoreRow,
                         onRestored = { restoreRow = false },
@@ -288,12 +294,13 @@ fun LiveTvScreen(
 
 @Composable
 private fun LiveHeader(
+    categoryToggle: @Composable () -> Unit,
     onSearchVisible: () -> Unit,
     onRefreshEpg: () -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = LocalWatchioColors.current
-    WatchioPageHeader(title = "LIVE TV", onBack = onBack, testTagPrefix = "live") {
+    WatchioPageHeader(title = "LIVE TV", onBack = onBack, testTagPrefix = "live", categoryToggle = categoryToggle) {
         LiveSearchIconButton(
             accent = colors.seriesAccent,
             onClick = onSearchVisible,
@@ -497,7 +504,7 @@ private fun CategoryPanel(
             listState.scrollToItem((index - 1).coerceAtLeast(0))
         }
     }
-    WatchioCard(modifier = modifier.testTag("live-category-panel"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.liveTvAccent, minWidth = 0.dp, minHeight = 0.dp) {
+    WatchioCard(browseLayer = BrowseLayer.OuterPanel, modifier = modifier.testTag("live-category-panel"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.liveTvAccent, minWidth = 0.dp, minHeight = 0.dp) {
         Column(Modifier.fillMaxSize().padding(7.dp)) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("live-categories")) {
                 itemsIndexed(visible, key = { _, item -> item.id }) { index, category ->
@@ -524,6 +531,7 @@ private fun CategoryRow(category: LiveTvCategory, selected: Boolean, onClick: (B
     val colors = LocalWatchioColors.current
     var categoryHasFocus by remember(category.id) { mutableStateOf(false) }
     WatchioCard(
+        browseLayer = BrowseLayer.Row,
         modifier = modifier.onFocusChanged { categoryHasFocus = it.hasFocus },
         accent = if (selected) colors.liveTvAccent else colors.focusGlow,
         selected = selected,
@@ -574,7 +582,7 @@ private fun ChannelListPanel(
         }
     }
 
-    WatchioCard(modifier = modifier.testTag("live-channel-list"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.seriesAccent, minWidth = 0.dp, minHeight = 0.dp) {
+    WatchioCard(browseLayer = BrowseLayer.OuterPanel, modifier = modifier.testTag("live-channel-list"), surfaceRole = WatchioSurfaceRole.Panel, accent = colors.seriesAccent, minWidth = 0.dp, minHeight = 0.dp) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().padding(10.dp).testTag("live-channels"),
@@ -690,7 +698,7 @@ private fun ChannelInfoCard(
     val colors = LocalWatchioColors.current
     val channel = uiState.browsedChannel ?: uiState.selectedChannel
     val range = programmeTimeRange(uiState.nowNext.currentStartEpochMs, uiState.nowNext.currentEndEpochMs)
-    WatchioCard(modifier = modifier, accent = colors.liveTvAccent, minWidth = 0.dp, minHeight = 0.dp) {
+    WatchioCard(browseLayer = BrowseLayer.OuterPanel, modifier = modifier, accent = colors.liveTvAccent, minWidth = 0.dp, minHeight = 0.dp) {
         Column(
             Modifier.fillMaxSize().padding(if (compact) 8.dp else 14.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 7.dp),
@@ -722,7 +730,7 @@ private fun ChannelInfoCard(
 @Composable
 private fun EpgPanel(uiState: LiveTvUiState, compact: Boolean, onRefreshEpg: () -> Unit, modifier: Modifier) {
     val colors = LocalWatchioColors.current
-    WatchioCard(modifier = modifier, surfaceRole = WatchioSurfaceRole.Panel, accent = colors.seriesAccent, minWidth = 0.dp, minHeight = 0.dp) {
+    WatchioCard(browseLayer = BrowseLayer.OuterPanel, modifier = modifier, surfaceRole = WatchioSurfaceRole.Panel, accent = colors.seriesAccent, minWidth = 0.dp, minHeight = 0.dp) {
         Column(Modifier.fillMaxSize().padding(if (compact) 12.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)) {
             val channel = uiState.browsedChannel ?: uiState.selectedChannel
             Text("CURRENT PROGRAMME", color = colors.textPrimary, fontWeight = FontWeight.Bold)
@@ -916,6 +924,7 @@ private fun ChannelRow(
 ) {
     val colors = LocalWatchioColors.current
     WatchioCard(
+        browseLayer = BrowseLayer.Row,
         accent = if (selected) colors.liveTvAccent else colors.focusGlow,
         selected = selected,
         minWidth = 0.dp,

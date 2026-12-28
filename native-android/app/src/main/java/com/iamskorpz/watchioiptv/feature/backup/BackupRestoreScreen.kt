@@ -22,6 +22,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import com.iamskorpz.watchioiptv.ui.SettingsHeading
+import com.iamskorpz.watchioiptv.ui.SettingsSurface
+import com.iamskorpz.watchioiptv.ui.icons.WatchioIconKind
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -335,6 +341,7 @@ internal fun InputStream.readBackupBytes(maxBytes: Int = WatchioBackupCrypto.MAX
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun BackupRestoreScreen(
     viewModel: BackupRestoreViewModel,
     launchCreateDocument: ((String) -> Unit)? = null,
@@ -384,229 +391,234 @@ fun BackupRestoreScreen(
         if (inputModeManager.inputMode == InputMode.Keyboard) passwordFocusRequester.requestFocus()
     }
 
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Encrypted, user-controlled backup")
-        Text("Includes providers, favourites, history, settings and EPG sources. Offline videos and caches are excluded.")
-        OutlinedTextField(
-            value = state.password, onValueChange = viewModel::setPassword, label = { Text("Backup password") },
-            visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !state.busy,
-            modifier = Modifier.fillMaxWidth()
-                .focusRequester(passwordFocusRequester)
-                .backupFocusNavigation(down = confirmPasswordFocusRequester)
-                .testTag("backup-password"),
-        )
-        OutlinedTextField(
-            value = state.confirmPassword, onValueChange = viewModel::setConfirmPassword, label = { Text("Confirm password for export") },
-            visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !state.busy,
-            modifier = Modifier.fillMaxWidth()
-                .focusRequester(confirmPasswordFocusRequester)
-                .backupFocusNavigation(up = passwordFocusRequester, down = credentialsFocusRequester)
-                .testTag("backup-password-confirm"),
-        )
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Column(Modifier.weight(1f)) {
-                Text("Include credentials")
-                Text("Credentials are protected by backup password encryption. Disable to require sign-in after restore.")
-            }
-            Switch(
-                checked = state.includeCredentials,
-                onCheckedChange = viewModel::setIncludeCredentials,
-                enabled = !state.busy,
-                modifier = Modifier.focusRequester(credentialsFocusRequester)
-                    .backupFocusNavigation(
-                        up = confirmPasswordFocusRequester,
-                        down = if (capabilities.canCreateDocument || launchCreateDocument != null) {
-                            createFocusRequester
-                        } else {
-                            managedCreateFocusRequester
-                        },
-                    )
-                    .testTag("backup-credentials"),
+    SettingsSurface {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsHeading("Encrypted, user-controlled backup", WatchioIconKind.Parental, ink = androidx.compose.material3.LocalContentColor.current)
+            Text("Includes providers, favourites, history, settings and EPG sources. Offline videos and caches are excluded.")
+            OutlinedTextField(
+                value = state.password, onValueChange = viewModel::setPassword, label = { Text("Backup password") },
+                visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth()
+                    .focusRequester(passwordFocusRequester)
+                    .backupFocusNavigation(down = confirmPasswordFocusRequester)
+                    .testTag("backup-password"),
             )
-        }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 420.dp
-            val actionModifier = if (compact) Modifier.fillMaxWidth() else Modifier
-            @Composable fun CreateAction() {
-                Button(
-                    onClick = viewModel::createBackup,
+            OutlinedTextField(
+                value = state.confirmPassword, onValueChange = viewModel::setConfirmPassword, label = { Text("Confirm password for export") },
+                visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth()
+                    .focusRequester(confirmPasswordFocusRequester)
+                    .backupFocusNavigation(up = passwordFocusRequester, down = credentialsFocusRequester)
+                    .testTag("backup-password-confirm"),
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text("Include credentials")
+                    Text("Credentials are protected by backup password encryption. Disable to require sign-in after restore.")
+                }
+                Switch(
+                    checked = state.includeCredentials,
+                    onCheckedChange = viewModel::setIncludeCredentials,
                     enabled = !state.busy,
-                    modifier = actionModifier.focusRequester(createFocusRequester)
+                    modifier = Modifier.focusRequester(credentialsFocusRequester)
                         .backupFocusNavigation(
-                            up = credentialsFocusRequester,
-                            down = restoreFocusRequester.takeIf { compact },
-                            right = restoreFocusRequester.takeIf { !compact },
-                        )
-                        .testTag("backup-create"),
-                ) { Text("Create Backup") }
-            }
-            @Composable fun RestoreAction() {
-                OutlinedButton(
-                    onClick = {
-                        runCatching {
-                            (launchOpenDocument ?: restore::launch)(arrayOf("application/octet-stream", "application/json", "*/*"))
-                        }.onFailure { error ->
-                            if (error is ActivityNotFoundException || error is SecurityException) {
-                                viewModel.restorePickerUnavailable(error)
-                                restoreFocusRequester.requestFocus()
+                            up = confirmPasswordFocusRequester,
+                            down = if (capabilities.canCreateDocument || launchCreateDocument != null) {
+                                createFocusRequester
                             } else {
-                                throw error
-                            }
-                        }
-                    },
-                    enabled = !state.busy,
-                    modifier = actionModifier.focusRequester(restoreFocusRequester)
-                        .backupFocusNavigation(
-                            up = if (compact) createFocusRequester else credentialsFocusRequester,
-                            down = confirmRestoreFocusRequester.takeIf { state.preview != null },
-                            left = createFocusRequester.takeIf { !compact },
+                                managedCreateFocusRequester
+                            },
                         )
-                        .testTag("backup-restore"),
-                ) { Text("Restore Backup") }
+                        .testTag("backup-credentials"),
+                )
             }
-            val showCreateDocument = capabilities.canCreateDocument || launchCreateDocument != null
-            val showOpenDocument = capabilities.canOpenDocument || launchOpenDocument != null
-            if (compact) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (showCreateDocument) CreateAction()
-                    if (showOpenDocument) RestoreAction()
+            HorizontalDivider()
+            SettingsHeading("Backup & Restore", WatchioIconKind.BackupRestore, ink = androidx.compose.material3.LocalContentColor.current)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compact = maxWidth < 420.dp
+                val actionModifier = Modifier.fillMaxWidth()
+                @Composable fun CreateAction() {
+                    Button(
+                        onClick = viewModel::createBackup,
+                        enabled = !state.busy,
+                        modifier = actionModifier.focusRequester(createFocusRequester)
+                            .backupFocusNavigation(
+                                up = credentialsFocusRequester,
+                                down = restoreFocusRequester.takeIf { compact },
+                                right = restoreFocusRequester.takeIf { !compact },
+                            )
+                            .testTag("backup-create"),
+                    ) { Text("Create Backup") }
                 }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (showCreateDocument) CreateAction()
-                    if (showOpenDocument) RestoreAction()
+                @Composable fun RestoreAction() {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                (launchOpenDocument ?: restore::launch)(arrayOf("application/octet-stream", "application/json", "*/*"))
+                            }.onFailure { error ->
+                                if (error is ActivityNotFoundException || error is SecurityException) {
+                                    viewModel.restorePickerUnavailable(error)
+                                    restoreFocusRequester.requestFocus()
+                                } else {
+                                    throw error
+                                }
+                            }
+                        },
+                        enabled = !state.busy,
+                        modifier = actionModifier.focusRequester(restoreFocusRequester)
+                            .backupFocusNavigation(
+                                up = if (compact) createFocusRequester else credentialsFocusRequester,
+                                down = confirmRestoreFocusRequester.takeIf { state.preview != null },
+                                left = createFocusRequester.takeIf { !compact },
+                            )
+                            .testTag("backup-restore"),
+                    ) { Text("Restore Backup") }
                 }
-            }
-        }
-        Button(
-            onClick = viewModel::createManagedBackup,
-            enabled = !state.busy,
-            modifier = Modifier.focusRequester(managedCreateFocusRequester)
-                .backupFocusNavigation(up = credentialsFocusRequester)
-                .testTag("backup-managed-create"),
-        ) { Text("Save inside Watchio") }
-        Text("Managed backups")
-        Text("Backups stored inside Watchio survive restarts and updates, but may be removed if you uninstall the app or clear its data. Transfer important backups for safekeeping.")
-        Text("Available storage: ${formatBytes(state.managedAvailableBytes)}")
-        OutlinedButton(onClick = viewModel::refreshManagedBackups, enabled = !state.busy) { Text("Refresh Backups") }
-        OutlinedButton(
-            onClick = viewModel::startSecureImport,
-            enabled = !state.busy && !state.transfer.active,
-            modifier = Modifier.testTag("backup-secure-import"),
-        ) { Text("Receive encrypted backup from computer") }
-        if (state.managedBackups.isEmpty()) {
-            Text("No managed backups yet.")
-        } else {
-            state.managedBackups.forEach { backup ->
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("managed-backup-${backup.id}"),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(backup.displayName)
-                    Text("${DateFormat.getDateTimeInstance().format(Date(backup.createdAtEpochMs))} • ${formatBytes(backup.sizeBytes)}")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { viewModel.previewManagedBackup(backup.id) }, enabled = !state.busy) { Text("Restore") }
-                        OutlinedButton(onClick = {
-                            runCatching { shareManagedBackup(context, viewModel.managedFileForSharing(backup.id)) }
-                                .onFailure(viewModel::reportTransferUnavailable)
-                        }, enabled = !state.busy) { Text("Transfer") }
-                        OutlinedButton(
-                            onClick = { viewModel.startSecureExport(backup.id) },
-                            enabled = !state.busy && !state.transfer.active,
-                            modifier = Modifier.testTag("backup-secure-export-${backup.id}"),
-                        ) { Text("Secure transfer") }
-                        OutlinedButton(onClick = { renameTarget = backup; renameValue = backup.displayName.removeSuffix(ManagedBackupStore.EXTENSION) }, enabled = !state.busy) { Text("Rename") }
-                        OutlinedButton(onClick = { deleteTarget = backup }, enabled = !state.busy) { Text("Delete") }
+                val showCreateDocument = capabilities.canCreateDocument || launchCreateDocument != null
+                val showOpenDocument = capabilities.canOpenDocument || launchOpenDocument != null
+                if (compact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (showCreateDocument) CreateAction()
+                        if (showOpenDocument) RestoreAction()
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (showCreateDocument) Box(Modifier.weight(1f)) { CreateAction() }
+                        if (showOpenDocument) Box(Modifier.weight(1f)) { RestoreAction() }
                     }
                 }
             }
-        }
-        if (state.transfer.active) {
-            HorizontalDivider()
-            Text(if (state.transfer.direction == BackupTransferDirection.EXPORT) "Secure transfer to computer" else "Secure transfer from computer")
-            Text("Computer address: ${state.transfer.host}:${state.transfer.port}")
-            Text("One-use authorization: ${state.transfer.authorization}", modifier = Modifier.testTag("backup-transfer-authorization"))
-            Text("This session expires in five minutes. The backup password is never transferred.")
-            OutlinedButton(
-                onClick = viewModel::cancelSecureTransfer,
-                modifier = Modifier.testTag("backup-transfer-cancel"),
-            ) { Text("Cancel secure transfer") }
-        }
-        state.transfer.message?.let { Text(it) }
-        state.transfer.error?.let { Text(it) }
-        if (state.busy) CircularProgressIndicator()
-        state.error?.let { Text(it) }
-        state.message?.let { Text(it) }
-        state.preview?.let { preview ->
-            HorizontalDivider()
-            Text("Restore preview")
-            Text("Created ${DateFormat.getDateTimeInstance().format(Date(preview.createdAtEpochMs))} with Watchio ${preview.applicationVersion}")
-            Text("${preview.providers} providers, ${preview.favorites} favourites, ${preview.history} history items, ${preview.epgSources} EPG sources")
-            Text(if (preview.includesCredentials) "Encrypted credentials included" else "Credentials excluded; sign-in will be required")
-            Text("Existing records are merged. Nothing is silently deleted.")
             Button(
-                onClick = viewModel::confirmRestore,
+                onClick = viewModel::createManagedBackup,
                 enabled = !state.busy,
-                modifier = Modifier.focusRequester(confirmRestoreFocusRequester)
-                    .backupFocusNavigation(up = restoreFocusRequester)
-                    .testTag("backup-confirm-restore"),
-            ) { Text("Confirm Restore") }
-        }
-        HorizontalDivider()
-        Text("Keep your password safe. Watchio cannot recover it. TV file pickers vary by device and may require an installed file manager.")
-    }
-    renameTarget?.let { backup ->
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            title = { Text("Rename backup") },
-            text = { OutlinedTextField(renameValue, { renameValue = it }, label = { Text("Backup name") }, singleLine = true) },
-            confirmButton = { Button(onClick = { viewModel.renameManagedBackup(backup.id, renameValue); renameTarget = null }) { Text("Rename") } },
-            dismissButton = { OutlinedButton(onClick = { renameTarget = null }) { Text("Cancel") } },
-        )
-    }
-    deleteTarget?.let { backup ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete managed backup?") },
-            text = { Text(backup.displayName) },
-            confirmButton = { Button(onClick = { viewModel.deleteManagedBackup(backup.id); deleteTarget = null }) { Text("Delete") } },
-            dismissButton = { OutlinedButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
-        )
-    }
-    if (state.restorePasswordPrompt) {
-        AlertDialog(
-            onDismissRequest = viewModel::cancelRestorePasswordPrompt,
-            modifier = Modifier.testTag("backup-restore-password-dialog"),
-            title = { Text("Enter backup password") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter the password used when this backup was created.")
-                    OutlinedTextField(
-                        value = state.password,
-                        onValueChange = viewModel::setPassword,
-                        label = { Text("Backup password") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        enabled = !state.busy,
-                        modifier = Modifier.fillMaxWidth().testTag("backup-restore-password"),
-                    )
-                    state.error?.let { Text(it) }
-                    if (state.busy) CircularProgressIndicator()
+                modifier = Modifier.fillMaxWidth().focusRequester(managedCreateFocusRequester)
+                    .backupFocusNavigation(up = credentialsFocusRequester)
+                    .testTag("backup-managed-create"),
+            ) { Text("Save inside Watchio") }
+            HorizontalDivider()
+            SettingsHeading("Managed backups", WatchioIconKind.BackupRestore, ink = androidx.compose.material3.LocalContentColor.current)
+            Text("Backups stored inside Watchio survive restarts and updates, but may be removed if you uninstall the app or clear its data. Transfer important backups for safekeeping.")
+            Text("Available storage: ${formatBytes(state.managedAvailableBytes)}")
+            OutlinedButton(onClick = viewModel::refreshManagedBackups, enabled = !state.busy) { Text("Refresh Backups") }
+            OutlinedButton(
+                onClick = viewModel::startSecureImport,
+                enabled = !state.busy && !state.transfer.active,
+                modifier = Modifier.testTag("backup-secure-import"),
+            ) { Text("Receive encrypted backup from computer") }
+            if (state.managedBackups.isEmpty()) {
+                Text("No managed backups yet.")
+            } else {
+                state.managedBackups.forEach { backup ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("managed-backup-${backup.id}"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(backup.displayName)
+                        Text("${DateFormat.getDateTimeInstance().format(Date(backup.createdAtEpochMs))} • ${formatBytes(backup.sizeBytes)}")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { viewModel.previewManagedBackup(backup.id) }, enabled = !state.busy) { Text("Restore") }
+                            OutlinedButton(onClick = {
+                                runCatching { shareManagedBackup(context, viewModel.managedFileForSharing(backup.id)) }
+                                    .onFailure(viewModel::reportTransferUnavailable)
+                            }, enabled = !state.busy) { Text("Transfer") }
+                            OutlinedButton(
+                                onClick = { viewModel.startSecureExport(backup.id) },
+                                enabled = !state.busy && !state.transfer.active,
+                                modifier = Modifier.testTag("backup-secure-export-${backup.id}"),
+                            ) { Text("Secure transfer") }
+                            OutlinedButton(onClick = { renameTarget = backup; renameValue = backup.displayName.removeSuffix(ManagedBackupStore.EXTENSION) }, enabled = !state.busy) { Text("Rename") }
+                            OutlinedButton(onClick = { deleteTarget = backup }, enabled = !state.busy) { Text("Delete") }
+                        }
+                    }
                 }
-            },
-            confirmButton = {
+            }
+            if (state.transfer.active) {
+                HorizontalDivider()
+                Text(if (state.transfer.direction == BackupTransferDirection.EXPORT) "Secure transfer to computer" else "Secure transfer from computer")
+                Text("Computer address: ${state.transfer.host}:${state.transfer.port}")
+                Text("One-use authorization: ${state.transfer.authorization}", modifier = Modifier.testTag("backup-transfer-authorization"))
+                Text("This session expires in five minutes. The backup password is never transferred.")
+                OutlinedButton(
+                    onClick = viewModel::cancelSecureTransfer,
+                    modifier = Modifier.testTag("backup-transfer-cancel"),
+                ) { Text("Cancel secure transfer") }
+            }
+            state.transfer.message?.let { Text(it) }
+            state.transfer.error?.let { Text(it) }
+            if (state.busy) CircularProgressIndicator()
+            state.error?.let { Text(it) }
+            state.message?.let { Text(it) }
+            state.preview?.let { preview ->
+                HorizontalDivider()
+                Text("Restore preview")
+                Text("Created ${DateFormat.getDateTimeInstance().format(Date(preview.createdAtEpochMs))} with Watchio ${preview.applicationVersion}")
+                Text("${preview.providers} providers, ${preview.favorites} favourites, ${preview.history} history items, ${preview.epgSources} EPG sources")
+                Text(if (preview.includesCredentials) "Encrypted credentials included" else "Credentials excluded; sign-in will be required")
+                Text("Existing records are merged. Nothing is silently deleted.")
                 Button(
-                    onClick = { viewModel.previewSelectedBackup(resolver) },
+                    onClick = viewModel::confirmRestore,
                     enabled = !state.busy,
-                    modifier = Modifier.testTag("backup-restore-password-confirm"),
-                ) { Text("Continue") }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = viewModel::cancelRestorePasswordPrompt, enabled = !state.busy) {
-                    Text("Cancel")
-                }
-            },
-        )
+                    modifier = Modifier.focusRequester(confirmRestoreFocusRequester)
+                        .backupFocusNavigation(up = restoreFocusRequester)
+                        .testTag("backup-confirm-restore"),
+                ) { Text("Confirm Restore") }
+            }
+            HorizontalDivider()
+            Text("Keep your password safe. Watchio cannot recover it. TV file pickers vary by device and may require an installed file manager.")
+        }
+        renameTarget?.let { backup ->
+            AlertDialog(
+                onDismissRequest = { renameTarget = null },
+                title = { Text("Rename backup") },
+                text = { OutlinedTextField(renameValue, { renameValue = it }, label = { Text("Backup name") }, singleLine = true) },
+                confirmButton = { Button(onClick = { viewModel.renameManagedBackup(backup.id, renameValue); renameTarget = null }) { Text("Rename") } },
+                dismissButton = { OutlinedButton(onClick = { renameTarget = null }) { Text("Cancel") } },
+            )
+        }
+        deleteTarget?.let { backup ->
+            AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                title = { Text("Delete managed backup?") },
+                text = { Text(backup.displayName) },
+                confirmButton = { Button(onClick = { viewModel.deleteManagedBackup(backup.id); deleteTarget = null }) { Text("Delete") } },
+                dismissButton = { OutlinedButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+            )
+        }
+        if (state.restorePasswordPrompt) {
+            AlertDialog(
+                onDismissRequest = viewModel::cancelRestorePasswordPrompt,
+                modifier = Modifier.testTag("backup-restore-password-dialog"),
+                title = { Text("Enter backup password") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Enter the password used when this backup was created.")
+                        OutlinedTextField(
+                            value = state.password,
+                            onValueChange = viewModel::setPassword,
+                            label = { Text("Backup password") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            enabled = !state.busy,
+                            modifier = Modifier.fillMaxWidth().testTag("backup-restore-password"),
+                        )
+                        state.error?.let { Text(it) }
+                        if (state.busy) CircularProgressIndicator()
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.previewSelectedBackup(resolver) },
+                        enabled = !state.busy,
+                        modifier = Modifier.testTag("backup-restore-password-confirm"),
+                    ) { Text("Continue") }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = viewModel::cancelRestorePasswordPrompt, enabled = !state.busy) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
     }
 }
 

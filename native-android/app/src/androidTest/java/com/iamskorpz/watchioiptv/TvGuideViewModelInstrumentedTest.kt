@@ -116,6 +116,22 @@ class TvGuideViewModelInstrumentedTest {
         delay(50)
         assertEquals(2, player.loadCount)
 
+        val slot = com.iamskorpz.watchioiptv.feature.tvguide.WatchioGuideProgramme(
+            "slot-b", second.channelId, "channel.two", "Programme B",
+            startUtcMs = 1L, endUtcMs = FixedClock.nowEpochMs() + 60000, progress = 0.5f, isLiveNow = true,
+        )
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        viewModel.playProgramme(second, slot) { started.complete(Unit) }
+        kotlinx.coroutines.withTimeout(5000) { started.await() }
+        val fullscreen = com.iamskorpz.watchioiptv.ui.guideFullscreenContext(
+            viewModel.state.value, viewModel::previewChannel, {},
+        )
+        assertEquals(second.displayName, fullscreen.channelName)
+        assertEquals(second.displayName, player.snapshot().currentMedia?.title)
+        assertEquals(second.channelId, viewModel.state.value.previewChannelId)
+        assertEquals(slot.programmeId, viewModel.state.value.selectedProgrammeId)
+        assertEquals(2, player.loadCount)
+
         viewModel.leaveGuide()
         assertTrue(player.state.value is WatchioPlayerState.Idle)
     }

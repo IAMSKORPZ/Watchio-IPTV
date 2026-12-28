@@ -6,6 +6,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -142,8 +145,8 @@ class SettingsMenuComposeTest {
         composeRule.waitUntilAtLeastOneExists(hasText("EPG SETTINGS"), 5_000)
         assertSingleSettingsBack()
         composeRule.onNodeWithText("Automatic Content Refresh").assertIsDisplayed()
-        composeRule.onNodeWithTag("automatic-content-refresh-on").assertIsDisplayed()
-        composeRule.onNodeWithTag("automatic-content-refresh-off").assertIsDisplayed()
+        composeRule.onNodeWithTag("automatic-content-refresh").assertIsDisplayed().assert(isToggleable())
+        composeRule.onNodeWithTag("epg-auto-refresh").performScrollTo().assert(isToggleable())
         pressBack()
         leaveGroup("content")
 
@@ -210,7 +213,7 @@ class SettingsMenuComposeTest {
         assertSingleSettingsBack()
         composeRule.onNodeWithTag("player-settings-content").assertIsDisplayed()
         composeRule.onNodeWithText("PLAYBACK").assertIsDisplayed()
-        composeRule.onNodeWithText("Auto Resume: ON").assertIsDisplayed()
+        composeRule.onNodeWithTag("player-setting-auto-resume").assertIsDisplayed().assertIsOn()
         composeRule.onNodeWithTag("player-setting-auto-play-live-channel").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("player-setting-remember-last-live-channel").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("CONTROLS").performScrollTo().assertIsDisplayed()
@@ -230,42 +233,66 @@ class SettingsMenuComposeTest {
         openPlayerSettingsOrSkip()
         if (composeRule.onAllNodesWithTag("player-settings-content").fetchSemanticsNodes().isEmpty()) return
 
+        composeRule.onNodeWithTag("player-autohide").performScrollTo().performClick()
         composeRule.onNodeWithTag("player-autohide-3").performScrollTo().performClick()
+        composeRule.onNodeWithTag("player-autohide").performScrollTo().performClick()
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("player-autohide-3").fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Selected) == true }
         composeRule.onNodeWithTag("player-autohide-3").assertIsSelected()
         composeRule.onNodeWithTag("player-autohide-5").assertIsNotSelected()
+        pressBack()
 
-        composeRule.onNodeWithTag("player-autohide-8").performClick()
+        composeRule.onNodeWithTag("player-autohide").performScrollTo().performClick()
+        composeRule.onNodeWithTag("player-autohide-8").performScrollTo().performClick()
+        composeRule.onNodeWithTag("player-autohide").performScrollTo().performClick()
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("player-autohide-8").fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Selected) == true }
         composeRule.onNodeWithTag("player-autohide-8").assertIsSelected()
         composeRule.onNodeWithTag("player-autohide-3").assertIsNotSelected()
+        pressBack()
 
+        composeRule.onNodeWithTag("player-retry").performScrollTo().performClick()
         composeRule.onNodeWithTag("player-retry-1").performScrollTo().performClick()
+        composeRule.onNodeWithTag("player-retry").performScrollTo().performClick()
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("player-retry-1").fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Selected) == true }
         composeRule.onNodeWithTag("player-retry-1").assertIsSelected()
+        pressBack()
 
-        composeRule.onNodeWithTag("player-retry-3").performClick()
+        composeRule.onNodeWithTag("player-retry").performScrollTo().performClick()
+        composeRule.onNodeWithTag("player-retry-3").performScrollTo().performClick()
+        composeRule.onNodeWithTag("player-retry").performScrollTo().performClick()
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("player-retry-3").fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Selected) == true }
         composeRule.onNodeWithTag("player-retry-3").assertIsSelected()
         composeRule.onNodeWithTag("player-retry-1").assertIsNotSelected()
+        pressBack()
 
+        composeRule.onNodeWithTag("player-scaling").performScrollTo().performClick()
         composeRule.onNodeWithTag("player-scaling-fill").performScrollTo().performClick()
+        composeRule.onNodeWithTag("player-scaling").performScrollTo().performClick()
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("player-scaling-fill").fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Selected) == true }
         composeRule.onNodeWithTag("player-scaling-fill").assertIsSelected()
+        pressBack()
 
-        composeRule.onNodeWithTag("player-scaling-zoom").performClick()
+        composeRule.onNodeWithTag("player-scaling").performScrollTo().performClick()
+        composeRule.onNodeWithTag("player-scaling-zoom").performScrollTo().performClick()
+        composeRule.onNodeWithTag("player-scaling").performScrollTo().performClick()
         composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("player-scaling-zoom").fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Selected) == true }
         composeRule.onNodeWithTag("player-scaling-zoom").assertIsSelected()
         composeRule.onNodeWithTag("player-scaling-fill").assertIsNotSelected()
+        pressBack()
 
         pressBack()
         composeRule.waitUntilAtLeastOneExists(hasText("PLAYBACK"), 5_000)
         composeRule.onNodeWithText("Player Settings").performClick()
         composeRule.waitUntilAtLeastOneExists(hasText("PLAYER SETTINGS"), 5_000)
 
+        composeRule.onNodeWithTag("player-autohide").performScrollTo().performClick()
         composeRule.onNodeWithTag("player-autohide-8").performScrollTo().assertIsSelected()
+        pressBack()
+        composeRule.onNodeWithTag("player-retry").performScrollTo().performClick()
         composeRule.onNodeWithTag("player-retry-3").performScrollTo().assertIsSelected()
+        pressBack()
+        composeRule.onNodeWithTag("player-scaling").performScrollTo().performClick()
         composeRule.onNodeWithTag("player-scaling-zoom").performScrollTo().assertIsSelected()
+        pressBack()
     }
 
     @OptIn(ExperimentalTestApi::class)
