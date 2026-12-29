@@ -66,8 +66,10 @@ class HomeHeaderActionsComposeTest {
                 composeRule.onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
             )
             val bounds = composeRule.onNodeWithTag(tag).getUnclippedBoundsInRoot()
-            assertTrue("$tag width must remain 52dp", bounds.right - bounds.left == 52.dp)
-            assertTrue("$tag height must remain 52dp", bounds.bottom - bounds.top == 52.dp)
+            val pixels = with(composeRule.density) { 52.dp.roundToPx() }
+            val size = composeRule.onNodeWithTag(tag).fetchSemanticsNode().size
+            assertTrue("$tag width must remain 52dp", size.width == pixels)
+            assertTrue("$tag height must remain 52dp", size.height == pixels)
             val semantics = composeRule.onNodeWithTag(tag).fetchSemanticsNode().config
             assertTrue("$tag must remain focusable", semantics.contains(SemanticsProperties.Focused))
             assertTrue("$tag must expose RequestFocus", semantics.contains(SemanticsActions.RequestFocus))

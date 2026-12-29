@@ -17,10 +17,49 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
+// Portable source settings survive, but remote freshness cannot describe an absent local cache.
+internal fun EpgSourceEntity.withoutGuideCache() = copy(
+    lastRefreshAtEpochMs = null, lastSuccessAtEpochMs = null, etag = null,
+    lastModified = null, channelCount = 0, programmeCount = 0,
+)
+
+internal fun assertPortableGuide(
+    expected: EpgSourceEntity,
+    actual: com.iamskorpz.watchioiptv.feature.backup.BackupEpgSource,
+) {
+    assertEquals(expected, EpgSourceEntity(
+        actual.providerId, actual.sourceId, actual.sourceType, actual.url, actual.enabled, actual.priority,
+        actual.lastRefreshAt, actual.lastSuccessAt, actual.lastErrorAt, actual.lastError, actual.etag,
+        actual.lastModified, actual.channelCount, actual.programmeCount, actual.createdAt, actual.updatedAt,
+    ))
+}
+
 @RunWith(AndroidJUnit4::class)
 class SafPhysicalAcceptanceHarnessTest {
     private val application = ApplicationProvider.getApplicationContext<WatchioNativeApplication>()
     private val container get() = application.container
+
+    // Explicit repository-only fixture for an unattended run. Normal SAF tests still require the picker.
+    @org.junit.Before fun prepareRequestedRoundTrip() {
+        val args = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+        if (args.getString("syntheticRoundTrip") != "true") return
+        check(application.packageName == "com.iamskorpz.watchioiptv.uitest")
+        check(args.getString("class") == "${javaClass.name}#assertRestoredState")
+        seedDeterministicSource()
+        runBlocking {
+            val password = java.util.UUID.randomUUID().toString()
+            val bytes = container.backupRepository.create(password.toCharArray(), includeCredentials = true)
+            try {
+                prepareDestinationSentinel()
+                assertNull(container.database.providerDao().findById(XTREAM_PROVIDER.id))
+                val payload = container.backupRepository.preview(bytes, password.toCharArray()).first
+                assertPortableGuide(EPG_SOURCE, payload.epgSources.single())
+                container.backupRepository.restore(payload)
+            } finally {
+                bytes.fill(0)
+            }
+        }
+    }
 
     @Test
     fun seedDeterministicSource() = runBlocking {
@@ -88,11 +127,7 @@ class SafPhysicalAcceptanceHarnessTest {
         assertEquals(EPG_SOURCE.url, actual.url)
         assertEquals(EPG_SOURCE.enabled, actual.enabled)
         assertEquals(EPG_SOURCE.priority, actual.priority)
-        assertEquals(EPG_SOURCE.lastSuccessAtEpochMs, actual.lastSuccessAtEpochMs)
-        assertEquals(EPG_SOURCE.etag, actual.etag)
-        assertEquals(EPG_SOURCE.lastModified, actual.lastModified)
-        assertEquals(EPG_SOURCE.channelCount, actual.channelCount)
-        assertEquals(EPG_SOURCE.programmeCount, actual.programmeCount)
+        assertEquals(EPG_SOURCE.withoutGuideCache(), actual)
         assertEquals(EPG_SOURCE.createdAtEpochMs, actual.createdAtEpochMs)
     }
 

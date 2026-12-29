@@ -107,7 +107,8 @@ class TvGuideRepositoryInstrumentedTest {
             database.epgDao().upsertChannels(chunk.map { epgChannel(providerId.value, "epg-$it", "Channel $it") })
             database.epgDao().upsertProgrammes(
                 chunk.flatMap { channel ->
-                    (0 until programmesPerChannel).map { slot ->
+                    // Seed one ended programme plus five visible programmes per channel.
+                    (0..programmesPerChannel).map { slot ->
                         programme(providerId.value, "epg-$channel", "p-$channel-$slot", "Show $channel $slot", slot * 60, (slot + 1) * 60)
                     }
                 },
@@ -119,6 +120,7 @@ class TvGuideRepositoryInstrumentedTest {
 
         assertEquals(2_000, data.channels.size)
         assertEquals(10_000, data.programmes.values.sumOf { it.size })
+        assertTrue(data.programmes.values.all { slots -> slots.size == programmesPerChannel && slots.all { it.endUtcMs > 90 * 60_000L } })
         assertTrue(data.programmes["ch-42"]!!.any { it.isLiveNow })
     }
 

@@ -2434,7 +2434,7 @@ class LandscapeResponsiveComposeTest {
         var selectedResult: WatchioSearchResult? = null
         var currentScope by mutableStateOf(SearchScope.Global)
 
-        setLandscapeContent {
+        setSubmittedSearchContent {
             WatchioTheme {
                 Box(Modifier.fillMaxSize()) {
                     GlobalSearchScreen(
@@ -2548,7 +2548,7 @@ class LandscapeResponsiveComposeTest {
             year = "2024",
             rating = "7.5",
         )
-        setLandscapeContent {
+        setSubmittedSearchContent {
             WatchioTheme {
                 Box(Modifier.fillMaxSize()) {
                     GlobalSearchScreen(
@@ -2579,7 +2579,7 @@ class LandscapeResponsiveComposeTest {
 
     @Test
     fun globalSearchOverlayUsesExpandedResponsiveDimensions() {
-        setLandscapeContent {
+        setSubmittedSearchContent {
             WatchioTheme {
                 Box(Modifier.fillMaxSize()) {
                     GlobalSearchScreen(
@@ -2655,7 +2655,7 @@ class LandscapeResponsiveComposeTest {
             )
         }
 
-        setLandscapeContent {
+        setSubmittedSearchContent {
             WatchioTheme {
                 Box(Modifier.fillMaxSize()) {
                     GlobalSearchScreen(
@@ -2732,7 +2732,7 @@ class LandscapeResponsiveComposeTest {
 
     @Test
     fun globalSearchTopControlsAreCompactAndResultsConsumeMajorityOfHeight() {
-        setLandscapeContent {
+        setSubmittedSearchContent {
             WatchioTheme {
                 Box(Modifier.fillMaxSize()) {
                     GlobalSearchScreen(
@@ -2869,6 +2869,21 @@ class LandscapeResponsiveComposeTest {
         if (nodes.size > 5) {
             assertTrue("sixth card should wrap to next row", nodes[5].boundsInRoot.top > firstRowTop.first() + 20f)
         }
+    }
+
+    // Measure results after Search closes the phone IME, not during its animation.
+    private fun setSubmittedSearchContent(content: @androidx.compose.runtime.Composable () -> Unit) {
+        setLandscapeContent(content)
+        val field = composeRule.onNodeWithTag("global-search-field", useUnmergedTree = true)
+        composeRule.waitUntil(5000) {
+            field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Focused]
+        }
+        field.performImeAction()
+        composeRule.waitUntil(5000) {
+            val insets = androidx.core.view.ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView)
+            insets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == false
+        }
+        composeRule.waitForIdle()
     }
 
     private fun setLandscapeContent(content: @androidx.compose.runtime.Composable () -> Unit) {

@@ -107,7 +107,8 @@ class ProviderManagementComposeTest {
         val providerCard = composeRule.onNodeWithTag("provider-select-${providerId.value}")
         providerCard.performSemanticsAction(SemanticsActions.RequestFocus)
         providerCard.performKeyInput { pressKey(Key.DirectionDown) }
-        if (composeRule.activity.resources.configuration.screenHeightDp < 500) {
+        val contentWidth = composeRule.onNodeWithTag("provider-management-content").fetchSemanticsNode().size.width
+        if (contentWidth < with(composeRule.density) { androidx.compose.ui.unit.Dp(400f).roundToPx() }) {
             composeRule.onNodeWithTag("provider-refresh-${providerId.value}")
                 .assertIsFocused()
             composeRule.onNodeWithTag("provider-management-content")

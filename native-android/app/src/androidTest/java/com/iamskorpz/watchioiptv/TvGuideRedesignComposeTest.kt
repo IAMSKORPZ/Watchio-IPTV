@@ -334,7 +334,9 @@ class TvGuideRedesignComposeTest {
             pressKey(Key.DirectionDown)
             pressKey(Key.Enter)
         }
-        composeRule.onNodeWithContentDescription("TV Guide category News").assertIsFocused()
+        composeRule.onNodeWithContentDescription("TV Guide category News").assertIsDisplayed()
+        // Cancel restores the picker button (above); accepting a category enters its first row.
+        composeRule.onNodeWithContentDescription("Channel BBC One").assertIsFocused()
     }
 
     @Test

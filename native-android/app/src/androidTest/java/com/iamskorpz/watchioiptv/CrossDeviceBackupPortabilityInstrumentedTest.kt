@@ -107,13 +107,14 @@ class CrossDeviceBackupPortabilityInstrumentedTest {
             } finally {
                 bytes.fill(0)
             }
+            assertPortableGuide(EPG_SOURCE, payload.epgSources.single())
             harness.repository.restore(payload)
 
             assertEquals(PROVIDER, harness.database.providerDao().findById(PROVIDER.id))
             assertEquals(DESTINATION_PROVIDER, harness.database.providerDao().findById(DESTINATION_PROVIDER.id))
             assertEquals(FAVORITE, harness.database.favoriteDao().find(PROVIDER.id, FAVORITE.contentType, FAVORITE.contentId, FAVORITE.subContentId))
             assertEquals(HISTORY, harness.database.watchHistoryDao().find(PROVIDER.id, HISTORY.contentType, HISTORY.contentId, HISTORY.subContentId))
-            assertEquals(EPG_SOURCE, harness.database.epgDao().getSources(PROVIDER.id).single())
+            assertEquals(EPG_SOURCE.withoutGuideCache(), harness.database.epgDao().getSources(PROVIDER.id).single())
             assertEquals(THEME, harness.settings.themeJson.first())
             assertFalse(harness.settings.automaticContentRefreshEnabled.first())
             assertEquals(expectedInputMode, harness.settings.inputMode.first().persisted)

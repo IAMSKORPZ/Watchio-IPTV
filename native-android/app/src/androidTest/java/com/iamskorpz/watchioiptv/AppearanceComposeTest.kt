@@ -82,11 +82,14 @@ class AppearanceComposeTest {
 
     @Test fun remoteFocusDoesNotApplyUntilOk() {
         val library = mutableStateOf(WatchioAppearanceLibrary.Default)
+        lateinit var input: androidx.compose.ui.input.InputModeManager
         composeRule.setContent {
+            input = androidx.compose.ui.platform.LocalInputModeManager.current
             WatchioTheme {
                 AppearanceScreen(library.value, {}, { library.value = library.value.copy(activeThemeId = it) })
             }
         }
+        composeRule.runOnIdle { assertTrue(input.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)) }
         val tile = composeRule.onNodeWithTag("appearance-preset-builtin-midnight")
         tile.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
         composeRule.runOnIdle { assertTrue(library.value == WatchioAppearanceLibrary.Default) }

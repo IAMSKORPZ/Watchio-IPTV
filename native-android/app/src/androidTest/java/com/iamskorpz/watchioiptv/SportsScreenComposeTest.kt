@@ -120,10 +120,12 @@ class SportsScreenComposeTest {
         val date = composeRule.onNodeWithTag("sports-date-controls").getUnclippedBoundsInRoot()
         val filters = composeRule.onNodeWithTag("sports-competition-filters").getUnclippedBoundsInRoot()
         val fixtures = composeRule.onNodeWithTag("sports-fixtures").getUnclippedBoundsInRoot()
-        assertTrue(date.bottom - date.top <= 44.dp)
-        assertTrue(filters.bottom - filters.top <= 40.dp)
-        assertTrue(filters.bottom - date.top <= 90.dp)
-        assertTrue(fixtures.top - filters.bottom <= 6.dp)
+        with(composeRule.density) {
+            assertTrue((date.bottom - date.top).roundToPx() <= 44.dp.roundToPx())
+            assertTrue((filters.bottom - filters.top).roundToPx() <= 40.dp.roundToPx())
+            assertTrue((filters.bottom - date.top).roundToPx() <= 90.dp.roundToPx())
+            assertTrue((fixtures.top - filters.bottom).roundToPx() <= 6.dp.roundToPx())
+        }
     }
 
     @Test fun competitionSelectionUsesSingleCompactRowAndScrollsSelectedItemIntoView() {
