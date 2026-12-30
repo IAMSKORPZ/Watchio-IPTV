@@ -28,6 +28,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import com.iamskorpz.watchioiptv.ui.SettingsHeading
+import com.iamskorpz.watchioiptv.ui.externalActionError
+import com.iamskorpz.watchioiptv.ui.verifiedUpdateUri
 import com.iamskorpz.watchioiptv.ui.icons.WatchioIconKind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -360,6 +362,7 @@ private fun UpdateActionPanel(
         UpdateStatus.ReadyToInstall, UpdateStatus.InstallPermissionRequired -> {
             LaunchedEffect(Unit) { primaryFocus.requestFocus() }
             val needsPermission = !context.canInstallUnknownApps()
+            val launchError = remember(state.verifiedFile) { androidx.compose.runtime.mutableStateOf<String?>(null) }
             WatchioCard(
                 surfaceRole = WatchioSurfaceRole.Panel,
                 accent = colors.seriesAccent,
@@ -378,7 +381,7 @@ private fun UpdateActionPanel(
                         "INSTALLATION PERMISSION REQUIRED" else "READY TO INSTALL"
                     Text(panelTitle, color = colors.seriesAccent, style = type.label, fontWeight = FontWeight.Bold)
                     Text(
-                        if (state.status == UpdateStatus.InstallPermissionRequired)
+                        launchError.value ?: if (state.status == UpdateStatus.InstallPermissionRequired && needsPermission)
                             "Allow Watchio to install this update through Android's installer."
                         else
                             "The update has been downloaded and verified. Ready to install.",
@@ -389,11 +392,13 @@ private fun UpdateActionPanel(
                         text = if (state.status == UpdateStatus.InstallPermissionRequired && needsPermission)
                             "ALLOW INSTALLATION" else "INSTALL UPDATE",
                         onClick = {
-                            if (needsPermission) {
+                            if (!context.canInstallUnknownApps()) {
                                 onPermissionRequired()
-                                context.openUnknownAppSources()
+                                launchError.value = externalActionError("Open Android settings and allow Watchio to install unknown apps, then retry.") {
+                                    context.openUnknownAppSources()
+                                }
                             } else {
-                                state.verifiedFile?.filePath?.let { context.openPackageInstaller(it) }
+                                launchError.value = state.verifiedFile?.filePath?.let { context.openPackageInstaller(it) }
                             }
                         },
                         enabled = state.verifiedFile != null || needsPermission,
@@ -651,7 +656,11 @@ private fun formatBytes(bytes: Long): String {
 // ---------------------------------------------------------------------------
 
 private fun Context.canInstallUnknownApps(): Boolean {
-    return Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+    return Build.VERSION.SDK_INT < Build.VERSION_CODES.O || try {
+        packageManager.canRequestPackageInstalls()
+    } catch (_: SecurityException) {
+        false
+    }
 }
 
 private fun Context.openUnknownAppSources() {
@@ -664,13 +673,19 @@ private fun Context.openUnknownAppSources() {
     }
 }
 
-private fun Context.openPackageInstaller(path: String) {
-    val file = File(path)
-    val uri = FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
-    startActivity(
-        Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-    )
+private fun Context.openPackageInstaller(path: String): String? {
+    val missing = "Cannot access the verified update. Check for updates and download it again."
+    return externalActionError("Android package installer unavailable. Enable it and try again.") {
+        val file = File(path)
+        if (!file.isFile || !file.canRead()) return missing
+        val uri = verifiedUpdateUri {
+            FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+        } ?: return missing
+        startActivity(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+        )
+    }
 }

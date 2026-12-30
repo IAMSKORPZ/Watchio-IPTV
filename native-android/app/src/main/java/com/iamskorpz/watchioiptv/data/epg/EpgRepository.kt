@@ -153,6 +153,8 @@ class EpgRepository(
         }
     }
 
+    private class EmptyGuide : IllegalStateException("No usable EPG programmes.")
+
     private suspend fun readResponse(
         source: EpgSourceEntity,
         request: Request,
@@ -173,25 +175,35 @@ class EpgRepository(
                     (requestedTag != null || request.header("If-Modified-Since") != null) &&
                     (returnedTag == null || requestedTag == returnedTag)
                 ) { "Unvalidated EPG response." }
-                val counts = database.withTransaction {
-                    check(isCurrentSource(source) && resolveUrl(source).toHttpUrl() == request.url) { "EPG source changed during refresh." }
-                    val dao = database.epgDao()
-                    val channelCount = dao.channelCount(source.providerId)
-                    check(channelCount > 0) { "No published EPG to revalidate." }
-                    dao.prune(source.providerId, now - KEEP_PAST_MS, now + KEEP_FUTURE_MS)
-                    val programmeCount = dao.programmeCount(source.providerId)
-                    dao.upsertSource(
-                        source.copy(
-                            lastRefreshAtEpochMs = now,
-                            lastSuccessAtEpochMs = now,
-                            lastErrorAtEpochMs = null,
-                            lastError = null,
-                            channelCount = channelCount,
-                            programmeCount = programmeCount,
-                            updatedAtEpochMs = now,
-                        ),
-                    )
-                    channelCount to programmeCount
+                val counts = try {
+                    database.withTransaction {
+                        check(isCurrentSource(source) && resolveUrl(source).toHttpUrl() == request.url) { "EPG source changed during refresh." }
+                        val dao = database.epgDao()
+                        val channelCount = dao.channelCount(source.providerId)
+                        if (channelCount == 0) throw EmptyGuide()
+                        dao.prune(source.providerId, now - KEEP_PAST_MS, now + KEEP_FUTURE_MS)
+                        val programmeCount = dao.programmeCount(source.providerId)
+                        if (programmeCount == 0) throw EmptyGuide()
+                        dao.upsertSource(
+                            source.copy(
+                                lastRefreshAtEpochMs = now,
+                                lastSuccessAtEpochMs = now,
+                                lastErrorAtEpochMs = null,
+                                lastError = null,
+                                channelCount = channelCount,
+                                programmeCount = programmeCount,
+                                updatedAtEpochMs = now,
+                            ),
+                        )
+                        channelCount to programmeCount
+                    }
+                } catch (empty: EmptyGuide) {
+                    // Rollback keeps the last publication. Force a full fetch on the next attempt.
+                    synchronized(publishedGuides) { publishedGuides.remove(source.providerId) }
+                    val message = "No usable EPG programmes. Refresh again to download the full guide."
+                    markFailure(source, message)
+                    _state.value = EpgImportState.Failure(EpgImportStage.Saving, message)
+                    throw empty
                 }
                 synchronized(publishedGuides) {
                     publishedGuides[source.providerId] = PublishedGuide(source.sourceId, request.url.toString(), now)
@@ -268,6 +280,7 @@ class EpgRepository(
                 database.epgDao().replaceFromStaging(source.providerId, sessionId)
                 database.epgDao().prune(source.providerId, now - KEEP_PAST_MS, now + KEEP_FUTURE_MS)
                 val finalProgrammes = database.epgDao().programmeCount(source.providerId)
+                if (finalProgrammes == 0) throw EmptyGuide()
                 channelCount = database.epgDao().channelCount(source.providerId)
                 database.epgDao().upsertSource(
                     source.copy(

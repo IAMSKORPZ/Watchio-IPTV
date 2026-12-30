@@ -15,6 +15,8 @@ import com.iamskorpz.watchioiptv.core.security.XtreamCredentials
 import com.iamskorpz.watchioiptv.core.util.WatchioClock
 import com.iamskorpz.watchioiptv.data.refresh.EmptyCatalogResponseException
 import com.iamskorpz.watchioiptv.domain.model.ContentType
+import com.iamskorpz.watchioiptv.domain.model.WatchioCategory
+import com.iamskorpz.watchioiptv.domain.model.WatchioChannel
 import com.iamskorpz.watchioiptv.domain.model.ProviderType
 import com.iamskorpz.watchioiptv.domain.model.WatchioProvider
 import com.iamskorpz.watchioiptv.domain.repository.SettingsRepository
@@ -41,6 +43,48 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import retrofit2.HttpException
 import retrofit2.Retrofit
+
+internal class ManagedLogin(
+    val auth: XtreamAuthInfo,
+    val categories: List<WatchioCategory>,
+    val channels: List<WatchioChannel>,
+)
+
+internal suspend fun WatchioEndpointManager.resolveManagedLogin(
+    providerId: ProviderId,
+    credentials: XtreamCredentials,
+    now: () -> Long,
+    apiFor: (String) -> XtreamApi,
+): EndpointSelection<ManagedLogin> = resolveAccount(providerId.value, null, configuredOrder = true) { endpoint ->
+    val api = apiFor(endpoint.url)
+    val (username, password) = credentials
+    try {
+        val response = startupAccountRequest { api.playerInfo(username, password) }
+        if (response.userInfo?.auth !in listOf(0, 1)) {
+            throw EndpointAttemptFailure.Unavailable(IllegalStateException("Invalid account response."))
+        }
+        val auth = response.toAuthInfo()
+        when (val result = classifyAccountValidation(auth, now())) {
+            is AccountValidationResult.Blocked -> throw EndpointAttemptFailure.Account(result.message, result.reason)
+            is AccountValidationResult.Retryable -> throw EndpointAttemptFailure.Unavailable(IllegalStateException(result.message))
+            AccountValidationResult.Active -> Unit
+        }
+        val categories = readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.liveCategories(username, password) }) { index, dto ->
+            dto.toDomain(providerId, ContentType.Live, index)
+        }
+        val channels = readXtreamCatalogue(XtreamLiveStreamDto.serializer(), { api.liveStreams(username, password) }) { index, dto ->
+            dto.toDomain(providerId, index)
+        }
+        if (channels.isEmpty()) throw EndpointAttemptFailure.Unavailable(IllegalStateException("No usable live channels."))
+        ManagedLogin(auth, categories, channels)
+    } catch (_: kotlinx.serialization.SerializationException) {
+        throw EndpointAttemptFailure.Unavailable(IllegalStateException("Invalid catalogue response."))
+    } catch (failure: HttpException) {
+        throw EndpointAttemptFailure.Unavailable(failure)
+    } catch (failure: IOException) {
+        throw EndpointAttemptFailure.Unavailable(failure)
+    }
+}
 
 internal suspend fun startupAccountRequest(request: suspend () -> XtreamPlayerInfoResponseDto): XtreamPlayerInfoResponseDto =
     try {
@@ -127,15 +171,16 @@ class XtreamRepository(
         ensureNoManagedDuplicate(username)
         val manager = endpointManager
             ?: throw IllegalStateException("Watchio couldn't reach the service configuration. Please try again.")
-        val selected = manager.resolve { endpoint -> authenticateEndpoint(endpoint.url, username, password) }
+        val id = ProviderId("$MANAGED_PROVIDER_PREFIX${UUID.randomUUID()}")
+        val selected = manager.resolveManagedLogin(id, XtreamCredentials(username, password), clock::nowEpochMs, ::api)
         return importProvider(
-            providerId = ProviderId("$MANAGED_PROVIDER_PREFIX${UUID.randomUUID()}"),
+            providerId = id,
             displayName = name,
             serverUrl = selected.endpoint.url,
             username = username,
             password = password,
             saveProviderBeforeImport = true,
-            authenticatedInfo = selected.value,
+            prepared = selected.value,
         )
     }
 
@@ -158,7 +203,15 @@ class XtreamRepository(
     }
 
     /** Verifies account access without refreshing or replacing any catalogue data. */
-    suspend fun validateAccount(providerId: ProviderId): AccountValidationResult = withContext(Dispatchers.IO) {
+    private class StartupLive(val provider: ProviderEntity, val login: ManagedLogin)
+    private val startupLive = java.util.concurrent.atomic.AtomicReference<StartupLive?>()
+
+    suspend fun validateStartupAccount(providerId: ProviderId): AccountValidationResult = validateAccount(providerId, true)
+
+    suspend fun validateAccount(providerId: ProviderId): AccountValidationResult = validateAccount(providerId, false)
+
+    private suspend fun validateAccount(providerId: ProviderId, startup: Boolean): AccountValidationResult = withContext(Dispatchers.IO) {
+        if (startup) startupLive.set(null)
         val provider = database.providerDao().findById(providerId.value)
             ?: return@withContext AccountValidationResult.Blocked("Sign in to continue.")
         if (!provider.enabled) {
@@ -173,13 +226,23 @@ class XtreamRepository(
             val auth = if (provider.id.startsWith(MANAGED_PROVIDER_PREFIX)) {
                 val manager = endpointManager
                     ?: return@withContext AccountValidationResult.Retryable("Watchio could not reach the service configuration. Please retry.")
-                val selected = manager.resolveAccount(provider.id, provider.serverUrl) { endpoint ->
-                    validateStartupEndpoint(endpoint.url, credentials.username, credentials.password)
+                val prepared = if (startup) manager.resolveManagedLogin(providerId, credentials, clock::nowEpochMs, ::api) else null
+                val selected = prepared?.let { EndpointSelection(it.endpoint, it.value.auth) }
+                    ?: manager.resolveAccount(provider.id, provider.serverUrl) { endpoint ->
+                        validateStartupEndpoint(endpoint.url, credentials.username, credentials.password)
+                    }
+                val current = if (selected.endpoint.url == provider.serverUrl) provider else {
+                    provider.copy(serverUrl = selected.endpoint.url, updatedAtEpochMs = clock.nowEpochMs()).also {
+                        database.providerDao().upsert(it)
+                    }
                 }
-                if (selected.endpoint.url != provider.serverUrl) {
-                    database.providerDao().upsert(
-                        provider.copy(serverUrl = selected.endpoint.url, updatedAtEpochMs = clock.nowEpochMs()),
-                    )
+                if (prepared != null) {
+                    val handoff = StartupLive(current, prepared.value)
+                    startupLive.set(handoff)
+                    backgroundScope.launch {
+                        kotlinx.coroutines.delay(30_000)
+                        startupLive.compareAndSet(handoff, null)
+                    }
                 }
                 selected.value
             } else {
@@ -257,7 +320,11 @@ class XtreamRepository(
             ?: throw IllegalArgumentException("Provider not found.")
         val credentials = credentialStore.getXtreamCredentials(providerId.value)
             ?: throw IllegalArgumentException("Provider credentials not found.")
-        val resolved = resolveProviderEndpoint(provider.toDomain(), credentials)
+        val prepared = if (contentType == ContentType.Live) {
+            startupLive.getAndSet(null)?.takeIf { it.provider == provider }?.login
+        } else null
+        val resolved = prepared?.let { requireNotNull(provider.serverUrl) to it.auth }
+            ?: resolveProviderEndpoint(provider.toDomain(), credentials)
         val serverUrl = resolved.first
         val api = api(serverUrl)
         val auth = requireAuthorizedAccount(
@@ -268,8 +335,8 @@ class XtreamRepository(
         val baselineRefreshAt = provider.lastRefreshAtEpochMs
         when (contentType) {
             ContentType.Live -> {
-                val categories = readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.liveCategories(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
-                val live = readXtreamCatalogue(XtreamLiveStreamDto.serializer(), { api.liveStreams(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, index) }
+                val categories = prepared?.categories ?: readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.liveCategories(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
+                val live = prepared?.channels ?: readXtreamCatalogue(XtreamLiveStreamDto.serializer(), { api.liveStreams(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, index) }
                 val existingCount = database.liveStreamDao().countByProvider(providerId.value)
                 if (live.isEmpty() && existingCount > 0) {
                     throw EmptyCatalogResponseException("Provider returned an empty Live TV catalogue while cached content exists.")
@@ -427,6 +494,7 @@ class XtreamRepository(
         password: String,
         saveProviderBeforeImport: Boolean,
         authenticatedInfo: XtreamAuthInfo? = null,
+        prepared: ManagedLogin? = null,
     ): XtreamImportState.Success {
         var stage = XtreamImportStage.Authenticating
         fun updateImportState(newState: XtreamImportState) {
@@ -439,7 +507,7 @@ class XtreamRepository(
             val api = api(serverUrl)
             var started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_auth_started")
-            val auth = authenticatedInfo ?: timedRequest("player_api_authentication") { api.playerInfo(username, password) }.toAuthInfo()
+            val auth = prepared?.auth ?: authenticatedInfo ?: timedRequest("player_api_authentication") { api.playerInfo(username, password) }.toAuthInfo()
             requireAuthorizedAccount(auth)
             QuickLoginBootstrapTrace.mark("quicklogin_auth_completed", started)
 
@@ -447,13 +515,13 @@ class XtreamRepository(
             updateImportState(XtreamImportState.Importing(stage, displayName))
             started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_live_sync_started")
-            val liveCategories = timedRequest("live_categories") {
+            val liveCategories = prepared?.categories ?: timedRequest("live_categories") {
                 readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.liveCategories(username, password) }) { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
             }
 
             stage = XtreamImportStage.LoadingLiveStreams
             updateImportState(XtreamImportState.Importing(stage, displayName))
-            val live = timedRequest("live_streams") {
+            val live = prepared?.channels ?: timedRequest("live_streams") {
                 readXtreamCatalogue(XtreamLiveStreamDto.serializer(), { api.liveStreams(username, password) }) { index, dto -> dto.toDomain(providerId, index) }
             }
             updateImportState(XtreamImportState.Importing(stage, displayName, liveCount = live.size))
@@ -707,17 +775,17 @@ class XtreamRepository(
         val password = input.password.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("Password is required.")
 
-        val managedSelection = if (input.managed) {
+        val managedId = if (input.managed) ProviderId("$MANAGED_PROVIDER_PREFIX${UUID.randomUUID()}") else null
+        val managedSelection = if (managedId != null) {
             ensureNoManagedDuplicate(username)
             val manager = endpointManager
                 ?: throw IllegalStateException("Watchio couldn't reach the service configuration. Please try again.")
-            manager.resolve { endpoint -> authenticateEndpoint(endpoint.url, username, password) }
+            manager.resolveManagedLogin(managedId, XtreamCredentials(username, password), clock::nowEpochMs, ::api)
         } else null
         val normalizedUrl = managedSelection?.endpoint?.url ?: XtreamUrlNormalizer.normalize(input.serverUrl.orEmpty())
             ?: throw IllegalArgumentException("Enter a valid server URL.")
         val existing = if (input.managed) null else findExistingProvider(normalizedUrl, username)
-        val providerId = existing?.let { ProviderId(it.id) }
-            ?: ProviderId(if (input.managed) "$MANAGED_PROVIDER_PREFIX${UUID.randomUUID()}" else "xtream-${UUID.randomUUID()}")
+        val providerId = managedId ?: existing?.let { ProviderId(it.id) } ?: ProviderId("xtream-${UUID.randomUUID()}")
         val previousCredentials = existing?.let { credentialStore.getXtreamCredentials(it.id) }
         var credentialsSaved = false
         var providerCreated = false
@@ -725,7 +793,7 @@ class XtreamRepository(
             val api = api(normalizedUrl)
             var started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_auth_started")
-            val auth = managedSelection?.value ?: timedRequest("player_api_authentication") { api.playerInfo(username, password) }.toAuthInfo()
+            val auth = managedSelection?.value?.auth ?: timedRequest("player_api_authentication") { api.playerInfo(username, password) }.toAuthInfo()
             requireAuthorizedAccount(auth)
             QuickLoginBootstrapTrace.mark("quicklogin_auth_completed", started)
 
@@ -754,10 +822,10 @@ class XtreamRepository(
 
             started = traceNow()
             QuickLoginBootstrapTrace.mark("quicklogin_live_sync_started")
-            val liveCategories = timedRequest("live_categories") {
+            val liveCategories = managedSelection?.value?.categories ?: timedRequest("live_categories") {
                 readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.liveCategories(username, password) }) { index, dto -> dto.toDomain(providerId, ContentType.Live, index) }
             }
-            val live = timedRequest("live_streams") {
+            val live = managedSelection?.value?.channels ?: timedRequest("live_streams") {
                 readXtreamCatalogue(XtreamLiveStreamDto.serializer(), { api.liveStreams(username, password) }) { index, dto -> dto.toDomain(providerId, index) }
             }
             val existingLiveCount = database.liveStreamDao().countByProvider(providerId.value)

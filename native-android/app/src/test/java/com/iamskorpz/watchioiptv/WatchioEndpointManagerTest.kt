@@ -1,6 +1,13 @@
 package com.iamskorpz.watchioiptv
 
 import com.iamskorpz.watchioiptv.data.xtream.EndpointAttemptFailure
+import com.iamskorpz.watchioiptv.core.model.ProviderId
+import com.iamskorpz.watchioiptv.core.network.NetworkModule
+import com.iamskorpz.watchioiptv.core.security.XtreamCredentials
+import com.iamskorpz.watchioiptv.data.xtream.XtreamApi
+import com.iamskorpz.watchioiptv.data.xtream.resolveManagedLogin
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import com.iamskorpz.watchioiptv.data.xtream.ProviderAuthentication
 import com.iamskorpz.watchioiptv.data.xtream.ProviderConnectivity
 import com.iamskorpz.watchioiptv.data.xtream.ProviderStreaming
@@ -19,6 +26,74 @@ import org.junit.Test
 import java.io.IOException
 
 class WatchioEndpointManagerTest {
+    @Test fun managedLoginChecksCatalogueInConfiguredOrder() = runBlocking {
+        MockWebServer().use { server ->
+            val urls = (1..3).map { server.url("/$it").toString() }
+            val source = FakeSource(null, config(*urls.toTypedArray()), config(), urls.last())
+            val manager = WatchioEndpointManager(source) {}
+            val attempts = mutableListOf<Int>()
+            val client = okhttp3.OkHttpClient()
+            suspend fun login() = manager.resolveManagedLogin(ProviderId("fixture"), XtreamCredentials("test", "test"), { 1000L }) {
+                attempts += urls.indexOf(it) + 1
+                NetworkModule().retrofit("$it/").newBuilder().client(client).build().create(XtreamApi::class.java)
+            }
+            fun reply(json: String) = server.enqueue(MockResponse().setBody(json))
+            fun catalogue(rows: String = """[{"stream_id":"1","name":"Synthetic"}]""") {
+                reply("""{"user_info":{"auth":1,"status":"Active"}}""")
+                reply("""[{"category_id":"1","category_name":"Fixture"}]""")
+                reply(rows)
+            }
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(503)) }
+            catalogue("[]")
+            catalogue("[{}]")
+            catalogue()
+            val result = login()
+            assertEquals(listOf(1, 1, 2, 2, 3), attempts)
+            assertEquals("Synthetic", result.value.channels.single().name)
+            assertEquals(urls.last(), result.endpoint.url)
+            assertEquals(11, server.requestCount)
+            attempts.clear()
+            catalogue()
+            assertEquals(urls.first(), login().endpoint.url)
+            assertEquals(listOf(1), attempts)
+            assertEquals(14, server.requestCount)
+            for (code in listOf(401, 403)) {
+                attempts.clear()
+                server.enqueue(MockResponse().setResponseCode(code))
+                assertTrue(runCatching { login() }.exceptionOrNull() is EndpointAttemptFailure.Account)
+                assertEquals(listOf(1), attempts)
+
+                attempts.clear()
+                repeat(2) {
+                    reply("""{"user_info":{"auth":1,"status":"Active"}}""")
+                    if (code == 403) reply("""[{"category_id":"1","category_name":"Fixture"}]""")
+                    server.enqueue(MockResponse().setResponseCode(code))
+                }
+                catalogue()
+                assertEquals(urls[1], login().endpoint.url)
+                assertEquals(listOf(1, 1, 2), attempts)
+                assertEquals(urls[1], source.lastWorking())
+            }
+            attempts.clear()
+            reply("{}")
+            reply("<html>")
+            catalogue("invalid")
+            catalogue("[]")
+            catalogue()
+            assertEquals(urls.last(), login().endpoint.url)
+            assertEquals(listOf(1, 1, 2, 2, 3), attempts)
+            attempts.clear()
+            reply("""{"user_info":{"auth":0}}""")
+            assertTrue(runCatching { login() }.exceptionOrNull() is EndpointAttemptFailure.Account)
+            assertEquals(listOf(1), attempts)
+            attempts.clear()
+            repeat(6) { reply("{}") }
+            assertTrue(runCatching { login() }.isFailure)
+            assertEquals(listOf(1, 1, 2, 2, 3, 3), attempts)
+            assertEquals(urls.last(), source.lastWorking())
+        }
+    }
+
     @Test fun productionEndpointsNormalizeInPriorityOrder() {
         val parsed = WatchioEndpointConfigParser.parse(
             """{"version":1,"remoteConfigUrl":"https://raw.githubusercontent.com/IAMSKORPZ/Watchio_Website/main/2711/WCIT/RTA/SREDIVORP/watchio_endpoints.json","endpoints":[{"id":"primary","url":"http://xololive.watch:8880","priority":0,"enabled":true},{"id":"backup","url":"http://mediatitans.live:8880","priority":1,"enabled":true}]}""",

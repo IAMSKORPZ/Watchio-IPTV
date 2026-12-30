@@ -562,7 +562,7 @@ fun WatchioNativeApp(
                                 container.providerRepository,
                                 container.settingsRepository,
                                 detectedDeviceInput.inputMode,
-                                container.xtreamRepository::validateAccount,
+                                container.xtreamRepository::validateStartupAccount,
                                 container.offlineMovieDownloadRepository::hasPlayableDownloads,
                             ) as T
                         }
@@ -1255,8 +1255,8 @@ fun WatchioNativeApp(
                         onBackground = liveViewModel::pauseForBackground,
                         setHandler = { backgroundPlaybackHandler = it },
                     )
-                    val selected = liveState.selectedChannel
-                    val nowNext = liveState.nowNext
+                    val selected = liveState.playingChannel
+                    val nowNext = liveState.playingProgramme
                     onPlayPause = liveViewModel::playPause
                     PlayerContentContext.Live(
                         channelName = selected?.name ?: "Live TV",

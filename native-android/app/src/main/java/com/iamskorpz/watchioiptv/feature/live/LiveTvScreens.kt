@@ -164,7 +164,7 @@ fun LiveTvScreen(
                 if (event.key == Key.Back || event.key == Key.Escape) {
                     val nativeEvent = event.nativeKeyEvent
                     if (event.type == KeyEventType.KeyDown) {
-                        val hasActivePreview = uiState.selectedChannel != null &&
+                        val hasActivePreview = uiState.playingChannel != null &&
                             (playerState is WatchioPlayerState.Playing ||
                              playerState is WatchioPlayerState.Buffering ||
                              playerState is WatchioPlayerState.Connecting ||
@@ -268,7 +268,10 @@ fun LiveTvScreen(
                         selectedChannel = uiState.selectedChannel,
                         initialScrollIndex = uiState.initialScrollIndex,
                         onChannel = { channel ->
-                            if (channel.id == uiState.selectedChannel?.id) onFullscreen() else onChannel(channel)
+                            val playing = uiState.playingChannel
+                            if (playing != null && playing.providerId == channel.providerId && playing.id == channel.id &&
+                                playerState !is WatchioPlayerState.Idle && playerState !is WatchioPlayerState.Released
+                            ) onFullscreen() else onChannel(channel)
                         },
                         onChannelOptions = { optionsChannel = it },
                         onChannelBrowsed = onChannelBrowsed,
@@ -281,7 +284,10 @@ fun LiveTvScreen(
                         playerState = playerState,
                         playerManager = playerManager,
                         compact = compact,
-                        onFullscreen = onFullscreen,
+                        onFullscreen = {
+                            if (uiState.playingChannel != null) onFullscreen()
+                            else uiState.selectedChannel?.let(onChannel)
+                        },
                         onRetry = onRetry,
                         onRefreshEpg = onRefreshEpg,
                         modifier = Modifier.weight(if (compact) 0.50f else 0.50f).fillMaxHeight(),

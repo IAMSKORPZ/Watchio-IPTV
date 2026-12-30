@@ -58,6 +58,8 @@ data class LiveTvUiState(
     val liveSearchLoading: Boolean = false,
     val epgRefreshing: Boolean = false,
     val epgRefreshMessage: String? = null,
+    val playingChannel: LiveTvChannel? = null,
+    val playingProgramme: LiveTvNowNext = LiveTvNowNext(null, null, 0f),
 )
 
 @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -347,6 +349,10 @@ class LiveTvViewModel(
                     } else null,
                 ),
             )
+            mutableUi.value = mutableUi.value.copy(
+                playingChannel = channel,
+                playingProgramme = mutableUi.value.channelProgrammes[channel.id] ?: LiveTvNowNext(null, null, 0f),
+            )
             historyRepository.upsert(
                 HistoryItem(
                     providerId = channel.providerId,
@@ -411,10 +417,14 @@ class LiveTvViewModel(
                     createdAtEpochMs = clock.nowEpochMs(),
                 ),
             )
-            val updated = channel.copy(isFavorite = isFavorite)
-            mutableUi.value = mutableUi.value.copy(
-                selectedChannel = updated,
-                channels = mutableUi.value.channels.map { if (it.id == updated.id) updated else it },
+            fun updated(item: LiveTvChannel) =
+                if (item.providerId == channel.providerId && item.id == channel.id) item.copy(isFavorite = isFavorite) else item
+            val state = mutableUi.value
+            mutableUi.value = state.copy(
+                selectedChannel = state.selectedChannel?.let(::updated),
+                browsedChannel = state.browsedChannel?.let(::updated),
+                playingChannel = state.playingChannel?.let(::updated),
+                channels = state.channels.map(::updated),
             )
         }
     }
@@ -448,7 +458,7 @@ class LiveTvViewModel(
 
     fun selectPreviousChannel() {
         val currentChannels = mutableUi.value.channels
-        val currentSelected = mutableUi.value.selectedChannel ?: return
+        val currentSelected = mutableUi.value.playingChannel ?: mutableUi.value.selectedChannel ?: return
         val currentIndex = currentChannels.indexOfFirst { it.id == currentSelected.id }
         if (currentIndex > 0) {
             selectChannel(currentChannels[currentIndex - 1])
@@ -459,7 +469,7 @@ class LiveTvViewModel(
 
     fun selectNextChannel() {
         val currentChannels = mutableUi.value.channels
-        val currentSelected = mutableUi.value.selectedChannel ?: return
+        val currentSelected = mutableUi.value.playingChannel ?: mutableUi.value.selectedChannel ?: return
         val currentIndex = currentChannels.indexOfFirst { it.id == currentSelected.id }
         if (currentIndex >= 0 && currentIndex < currentChannels.size - 1) {
             selectChannel(currentChannels[currentIndex + 1])
@@ -469,6 +479,7 @@ class LiveTvViewModel(
     }
 
     fun leaveLiveTv() {
+        mutableUi.value = mutableUi.value.copy(playingChannel = null)
         playbackJob?.cancel()
         epgJob?.cancel()
         channelProgrammesJob?.cancel()
@@ -476,6 +487,7 @@ class LiveTvViewModel(
     }
 
     fun pauseForBackground() {
+        mutableUi.value = mutableUi.value.copy(playingChannel = null)
         playbackJob?.cancel()
         channelProgrammesJob?.cancel()
         playerManager.stop()
@@ -498,6 +510,9 @@ class LiveTvViewModel(
 
     private suspend fun updateNowNext(channel: LiveTvChannel) {
         val nowNext = liveTvRepository.nowNext(channel, clock.nowEpochMs())
+        if (mutableUi.value.playingChannel?.id == channel.id) {
+            mutableUi.value = mutableUi.value.copy(playingProgramme = nowNext)
+        }
         val displayedChannel = mutableUi.value.browsedChannel ?: mutableUi.value.selectedChannel
         if (displayedChannel?.id == channel.id) mutableUi.value = mutableUi.value.copy(nowNext = nowNext)
     }

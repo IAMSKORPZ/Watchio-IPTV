@@ -120,10 +120,10 @@ class WatchioEndpointManager(
     val configuredEndpoints: StateFlow<List<WatchioEndpoint>> = _configuredEndpoints.asStateFlow()
 
     suspend fun <T> resolve(preferred: String? = null, attempt: suspend (WatchioEndpoint) -> T): EndpointSelection<T> =
-        resolveAccount(null, preferred, attempt)
+        resolveAccount(null, preferred, attempt = attempt)
 
-    internal suspend fun <T> resolveAccount(provider: String?, preferred: String?, attempt: suspend (WatchioEndpoint) -> T): EndpointSelection<T> = mutex.withLock {
-        var candidates = candidatesUnlocked(preferred)
+    internal suspend fun <T> resolveAccount(provider: String?, preferred: String?, configuredOrder: Boolean = false, attempt: suspend (WatchioEndpoint) -> T): EndpointSelection<T> = mutex.withLock {
+        var candidates = candidatesUnlocked(preferred, configuredOrder)
         if (candidates.isEmpty()) throw IllegalStateException("Watchio couldn't reach the service configuration. Please try again.")
         var lastFailure: Throwable? = null
         val attemptedUrls = mutableSetOf<String>()
@@ -159,7 +159,7 @@ class WatchioEndpointManager(
             if (pass < CONFIG_PASSES - 1) {
                 memoryConfig = loadConfig()
                 _configuredEndpoints.value = memoryConfig!!.endpoints
-                candidates = candidatesUnlocked(preferred)
+                candidates = candidatesUnlocked(preferred, configuredOrder)
             }
         }
         _activeEndpointOnline.value = false
@@ -291,9 +291,10 @@ class WatchioEndpointManager(
         else -> ProviderFailureKind.Network
     }
 
-    private suspend fun candidatesUnlocked(preferred: String? = null): List<WatchioEndpoint> {
+    private suspend fun candidatesUnlocked(preferred: String? = null, configuredOrder: Boolean = false): List<WatchioEndpoint> {
         val config = memoryConfig ?: loadConfig().also { memoryConfig = it }
         _configuredEndpoints.value = config.endpoints
+        if (configuredOrder) return config.endpoints
         val byUrl = config.endpoints.associateBy { it.url }
         return (listOfNotNull(preferred?.let(WatchioEndpointConfigParser::normalize), source.lastWorking()?.let(WatchioEndpointConfigParser::normalize))
             .mapNotNull(byUrl::get) + config.endpoints)

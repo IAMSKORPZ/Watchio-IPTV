@@ -99,6 +99,64 @@ class EpgRepositoryInstrumentedTest {
     }
 
     @Test
+    fun unusableGuideKeepsPublishedRowsAndValidators() = runBlocking {
+        repository.upsertCustomSource("p1", server.url("/guide.xml").toString())
+        server.enqueue(xmlResponse(xml(), etag = "v1"))
+        repository.refresh("p1")
+        val dao = database.epgDao()
+        val success = now
+        val before = repository.currentNext("p1", "bbc.one", now)
+        val channel = """<channel id="other"><display-name>Other</display-name></channel>"""
+        for (body in listOf(
+            "<tv>$channel</tv>",
+            xml().replace("start=\"2026", "start=\"bad"),
+            xml().replace("20260101", "20250101"),
+        )) {
+            now += 1000L
+            server.enqueue(xmlResponse(body, etag = "invalid"))
+            assertTrue(runCatching { repository.refresh("p1") }.isFailure)
+            assertEquals(before, repository.currentNext("p1", "bbc.one", success))
+            assertEquals(2, dao.programmeCount("p1"))
+            val source = requireNotNull(dao.getEnabledSource("p1"))
+            assertEquals(success, source.lastSuccessAtEpochMs)
+            assertEquals("v1", source.etag)
+            assertEquals(now, source.lastErrorAtEpochMs)
+        }
+        server.enqueue(xmlResponse(xml(), etag = "v2"))
+        assertEquals(2, repository.refresh("p1").programmeCount)
+        assertEquals("v2", dao.getEnabledSource("p1")?.etag)
+    }
+
+    @Test
+    fun emptyCache304ForcesFullRetry() = checkEmptyRevalidation(false)
+
+    @Test
+    fun prunedCache304RollsBackAndForcesFullRetry() = checkEmptyRevalidation(true)
+
+    private fun checkEmptyRevalidation(expire: Boolean) = runBlocking {
+        repository.upsertCustomSource("p1", server.url("/guide.xml").toString())
+        server.enqueue(xmlResponse(xml(), etag = "v1"))
+        repository.refresh("p1")
+        server.takeRequest()
+        val dao = database.epgDao()
+        val success = now
+        if (expire) now += 72 * 3600000L else dao.deleteProgrammes("p1")
+        now += 1000L
+        server.enqueue(MockResponse().setResponseCode(304))
+        assertTrue(runCatching { repository.refresh("p1") }.isFailure)
+        assertEquals("v1", server.takeRequest().getHeader("If-None-Match"))
+        assertEquals(if (expire) 2 else 0, dao.programmeCount("p1"))
+        val source = requireNotNull(dao.getEnabledSource("p1"))
+        assertEquals(success, source.lastSuccessAtEpochMs)
+        assertEquals("v1", source.etag)
+        assertEquals(now, source.lastErrorAtEpochMs)
+        server.enqueue(xmlResponse(if (expire) xml().replace("20260101", "20260104") else xml(), etag = "v2"))
+        assertEquals(2, repository.refresh("p1").programmeCount)
+        assertEquals(null, server.takeRequest().getHeader("If-None-Match"))
+        assertEquals(now, dao.latestSuccess("p1"))
+    }
+
+    @Test
     fun failedRefreshAnd304PreserveExistingGuide() = runBlocking {
         val url = server.url("/guide.xml").toString()
         repository.upsertCustomSource("p1", url)

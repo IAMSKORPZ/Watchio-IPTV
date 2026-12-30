@@ -806,6 +806,44 @@ class LandscapeResponsiveComposeTest {
         assertTrue(composeRule.onAllNodesWithText("No programme selected").fetchSemanticsNodes().isNotEmpty())
     }
 
+    @Test
+    fun selectedRowLoadsBeforeFullscreenAndDoesNotRestartActivePreview() {
+        val row = liveChannel("2", "Fixture B")
+        val playing = mutableStateOf<LiveTvChannel?>(null)
+        val actions = mutableListOf<String>()
+        setLandscapeContent {
+            WatchioTheme {
+                val player = androidx.compose.runtime.remember { FakePlayerManager() }
+                LiveTvScreen(
+                    uiState = LiveTvUiState(
+                        loading = false, channels = listOf(row), selectedChannel = row,
+                        playingChannel = playing.value,
+                    ),
+                    playerState = if (playing.value == null) WatchioPlayerState.Idle()
+                        else WatchioPlayerState.Playing(player.snapshot()),
+                    playerManager = player,
+                    onCategory = {}, onCategorySearch = {}, onLiveSearch = {},
+                    onChannel = { actions.add("load:" + it.id) },
+                    onFavorite = {}, onRetry = {}, onRefreshEpg = {},
+                    onFullscreen = { actions.add("fullscreen") }, onBack = {},
+                )
+            }
+        }
+        val card = composeRule.onNodeWithTag("live-channel-card")
+        card.performClick()
+        composeRule.runOnIdle {
+            assertEquals(listOf("load:2"), actions)
+            playing.value = liveChannel("1", "Fixture A")
+        }
+        card.performClick()
+        composeRule.runOnIdle {
+            assertEquals(listOf("load:2", "load:2"), actions)
+            playing.value = row
+        }
+        card.performClick()
+        composeRule.runOnIdle { assertEquals(listOf("load:2", "load:2", "fullscreen"), actions) }
+    }
+
     private fun renderLiveTv(
         selectedChannel: LiveTvChannel?,
         channels: List<LiveTvChannel>,

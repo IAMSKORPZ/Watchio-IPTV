@@ -601,6 +601,8 @@ class LiveTvBrowsingStateTest {
 
         testScheduler.runCurrent()
 
+        assertEquals(0, playerManager.loadCount)
+        assertEquals(null, viewModel.uiState.value.playingChannel)
         viewModel.selectChannel(ch1)
         testScheduler.runCurrent()
 
@@ -616,6 +618,11 @@ class LiveTvBrowsingStateTest {
         assertEquals("Movie 2", saved?.channelName)
         assertEquals(1, saved?.channelIndex)
 
+        viewModel.toggleFavorite(ch1)
+        testScheduler.runCurrent()
+        val afterFavorite = viewModel.uiState.value
+        val loadsAfterFavorite = playerManager.loadCount
+
         viewModel.selectNextChannel()
         testScheduler.runCurrent()
 
@@ -629,7 +636,14 @@ class LiveTvBrowsingStateTest {
         saved = settingsRepo.browsingStates[providerId.value]
         assertEquals("cat-sports", saved?.categoryId)
         assertEquals("ch-sport", saved?.channelId)
+        val afterCategory = viewModel.uiState.value
         viewModel.leaveLiveTv()
+        assertEquals(ch2.id, afterFavorite.selectedChannel?.id)
+        assertEquals(ch2.id, afterFavorite.playingChannel?.id)
+        assertEquals(2, loadsAfterFavorite)
+        assertEquals(chSport.id, afterCategory.selectedChannel?.id)
+        assertEquals(ch3.id, afterCategory.playingChannel?.id)
+        assertEquals(3, playerManager.loadCount)
     }
 
     @Test

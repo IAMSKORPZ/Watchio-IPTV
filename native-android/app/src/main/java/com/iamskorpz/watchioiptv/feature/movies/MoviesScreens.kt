@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import com.iamskorpz.watchioiptv.ui.externalActionError
 import com.iamskorpz.watchioiptv.core.player.WatchioPlayerManager
 import com.iamskorpz.watchioiptv.core.player.WatchioPlayerState
 import com.iamskorpz.watchioiptv.core.player.shouldKeepScreenOn
@@ -1349,7 +1350,10 @@ internal fun formatRating(raw: String?): String? {
 // --------------------------------------------------------------------------
 
 fun openYoutubeTrailer(context: android.content.Context, key: String) {
-    context.startActivity(Intent(Intent.ACTION_VIEW, "https://www.youtube.com/watch?v=$key".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    val error = externalActionError("No app can open this trailer. Enable YouTube or a web browser.") {
+        context.startActivity(Intent(Intent.ACTION_VIEW, "https://www.youtube.com/watch?v=$key".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    if (error != null) android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_LONG).show()
 }
 
 @Suppress("unused")
