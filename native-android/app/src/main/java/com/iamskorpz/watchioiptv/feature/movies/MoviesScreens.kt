@@ -554,7 +554,7 @@ private fun MovieSearchOverlay(
                     onValueChange = onSearch,
                     label = "Search movies",
                     testTag = "movie-search-field",
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
                     modifier = Modifier.height(36.dp),

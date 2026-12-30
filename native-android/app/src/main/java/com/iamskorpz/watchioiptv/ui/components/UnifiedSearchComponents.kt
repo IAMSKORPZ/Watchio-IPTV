@@ -107,7 +107,7 @@ fun UnifiedSearchOverlay(
                     onValueChange = onQuery,
                     label = title,
                     testTag = "$testTagPrefix-field",
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
                     Modifier.height(36.dp),

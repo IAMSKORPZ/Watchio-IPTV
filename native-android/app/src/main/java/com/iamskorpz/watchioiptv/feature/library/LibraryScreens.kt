@@ -152,9 +152,7 @@ fun GlobalSearchScreen(
                         label = "Search Live TV, Movies, and Series",
                         testTag = "global-search-field",
                         onSubmit = onSubmit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
 
                     // 3. Compact Single Horizontal Filter Toolbar

@@ -230,7 +230,7 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.iamskorpz.watchioiptv.ui.components.WatchioButton
 import com.iamskorpz.watchioiptv.ui.components.WatchioButtonVariant
-import com.iamskorpz.watchioiptv.ui.components.tvInputBounds
+import com.iamskorpz.watchioiptv.ui.components.inputBounds
 import com.iamskorpz.watchioiptv.ui.components.WatchioCard
 import com.iamskorpz.watchioiptv.ui.components.WatchioSurfaceRole
 import com.iamskorpz.watchioiptv.ui.components.WatchioFocusableCard
@@ -2332,7 +2332,7 @@ internal fun XtreamProviderScreen(
                     keyboardActions = KeyboardActions(onNext = { usernameFocus.requestFocus() }),
                     colors = textFieldColors,
                     shape = RoundedCornerShape(radii.md),
-                    modifier = tvInputBounds().fillMaxWidth().height(56.dp).trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { down = usernameFocus }.tvVerticalFocus(down = usernameFocus).focusRequester(firstFocus).bringIntoViewOnFocus().testTag("xtream-provider-name"),
+                    modifier = inputBounds().fillMaxWidth().trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { down = usernameFocus }.tvVerticalFocus(down = usernameFocus).focusRequester(firstFocus).bringIntoViewOnFocus().testTag("xtream-provider-name"),
                 )
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
@@ -2344,7 +2344,7 @@ internal fun XtreamProviderScreen(
                     keyboardActions = KeyboardActions(onNext = { passwordFocus.requestFocus() }),
                     colors = textFieldColors,
                     shape = RoundedCornerShape(radii.md),
-                    modifier = tvInputBounds().fillMaxWidth().height(56.dp).trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { up = firstFocus; down = passwordFocus }.tvVerticalFocus(up = firstFocus, down = passwordFocus).focusRequester(usernameFocus).bringIntoViewOnFocus().testTag("xtream-username"),
+                    modifier = inputBounds().fillMaxWidth().trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { up = firstFocus; down = passwordFocus }.tvVerticalFocus(up = firstFocus, down = passwordFocus).focusRequester(usernameFocus).bringIntoViewOnFocus().testTag("xtream-username"),
                 )
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
@@ -2362,7 +2362,7 @@ internal fun XtreamProviderScreen(
                     }),
                     colors = textFieldColors,
                     shape = RoundedCornerShape(radii.md),
-                    modifier = tvInputBounds().fillMaxWidth().height(56.dp).trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { up = usernameFocus; down = connectFocus }.tvVerticalFocus(up = usernameFocus, down = connectFocus, downBringIntoView = connectBringIntoView, scope = formScope).focusRequester(passwordFocus).bringIntoViewOnFocus().testTag("xtream-password"),
+                    modifier = inputBounds().fillMaxWidth().trackTvKeyboardRequest { tvKeyboardRequested = true }.focusProperties { up = usernameFocus; down = connectFocus }.tvVerticalFocus(up = usernameFocus, down = connectFocus, downBringIntoView = connectBringIntoView, scope = formScope).focusRequester(passwordFocus).bringIntoViewOnFocus().testTag("xtream-password"),
                 )
                 state.errorMessage?.let {
                     Spacer(Modifier.height(10.dp))

@@ -5,10 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.iamskorpz.watchioiptv.core.device.detectDeviceInput
-import com.iamskorpz.watchioiptv.domain.model.InputMode
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -49,10 +46,8 @@ fun Modifier.tvSearchInput(focusRequester: FocusRequester): Modifier {
         }
 }
 
-@Composable
-internal fun tvInputBounds(): Modifier =
-    if (LocalContext.current.detectDeviceInput().inputMode == InputMode.TvRemote) Modifier.heightIn(min = 68.dp)
-    else Modifier
+// Leave room for the floating label and descenders. Material can grow for larger fonts.
+internal fun inputBounds(): Modifier = Modifier.heightIn(min = 68.dp)
 
 @Composable
 fun WatchioSearchTextField(
@@ -85,7 +80,7 @@ fun WatchioSearchTextField(
             focusedContainerColor = colors.surfaceElevated.copy(alpha = 0.92f),
             unfocusedContainerColor = colors.surfaceElevated.copy(alpha = 0.72f),
         ),
-        modifier = tvInputBounds().then(modifier)
+        modifier = inputBounds().then(modifier)
             .tvSearchInput(focusRequester)
             .testTag(testTag),
     )

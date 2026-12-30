@@ -2,6 +2,11 @@ package com.iamskorpz.watchioiptv
 
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
@@ -41,6 +46,44 @@ import org.junit.runner.RunWith
 class ProviderFormComposeTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun loginDescendersFitWhenFocusedAndUnfocusedAtLargerFontScales() {
+        val value = "gjpqy".repeat(24)
+        var scale by mutableStateOf(1f)
+        composeRule.activity.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                WatchioTheme {
+                    XtreamProviderScreen(
+                        state = XtreamProviderFormState(providerName = "Fixture", username = value, password = "fixture"),
+                        onProviderName = {}, onUsername = {}, onPassword = {}, onConnect = {}, onQuickLogin = {}, onBack = {},
+                    )
+                }
+            }
+        }
+        val username = composeRule.onNodeWithTag("xtream-username")
+        for (fontScale in listOf(1f, 1.5f, 2f)) {
+            composeRule.runOnIdle { scale = fontScale }
+            for (target in listOf("xtream-username", "xtream-password")) {
+                composeRule.onNodeWithTag(target).performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+                composeRule.onNodeWithTag(target).assertIsFocused()
+                username.assertTextContains(value)
+                val field = username.fetchSemanticsNode()
+                val density = field.layoutInfo.density
+                val minimumPx = with(density) { 68.dp.roundToPx() }
+                val heightPx = field.size.height
+                assertTrue(
+                    "Username height ${heightPx}px, minimum ${minimumPx}px, density ${density.density}, scale $fontScale, focus $target",
+                    heightPx >= minimumPx,
+                )
+                val layouts = mutableListOf<TextLayoutResult>()
+                username.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                val text = layouts.single { it.layoutInput.text.text == value }
+                assertEquals(1, text.lineCount)
+                assertTrue("Clipped at scale $fontScale, focus $target", !text.didOverflowHeight && text.getLineBottom(0) <= text.size.height)
+            }
+        }
+    }
 
     @Test
     fun xtreamTvDpadTraversalAndSingleConnectActivation() {
