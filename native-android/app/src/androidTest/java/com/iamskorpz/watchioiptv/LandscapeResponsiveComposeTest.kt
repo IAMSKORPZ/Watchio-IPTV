@@ -51,12 +51,14 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.iamskorpz.watchioiptv.core.model.ProviderId
 import com.iamskorpz.watchioiptv.core.player.PlaybackMedia
 import com.iamskorpz.watchioiptv.core.player.WatchioPlayerManager
 import com.iamskorpz.watchioiptv.core.player.WatchioPlayerMetadata
+import com.iamskorpz.watchioiptv.feature.player.PlayerContentContext
 import com.iamskorpz.watchioiptv.core.player.WatchioPlayerState
 import com.iamskorpz.watchioiptv.data.live.LiveTvCategory
 import com.iamskorpz.watchioiptv.data.live.LiveTvCategoryKind
@@ -3403,6 +3405,58 @@ class LandscapeResponsiveComposeTest {
     }
 
     @Test
+    fun liveFullscreenRejectsStaleReconnect() = checkFullscreenRecovery(PlayerContentContext.Live(channelName = "Fixture"))
+
+    @Test
+    fun movieFullscreenRejectsStaleReconnect() = checkFullscreenRecovery(PlayerContentContext.Movie(title = "Fixture"))
+
+    @Test
+    fun episodeFullscreenRejectsStaleReconnect() = checkFullscreenRecovery(PlayerContentContext.Episode("Fixture", 1, 1, "Episode"))
+
+    private fun checkFullscreenRecovery(context: PlayerContentContext) {
+        val player = FakePlayerManager()
+        val fullscreen = mutableStateOf(false)
+        val media = player.snapshot().copy(positionMs = 1000L, firstFrameRendered = true, hasVideo = true, hasAudio = true)
+        player.setMetadata(media)
+        setLandscapeContent {
+            WatchioTheme {
+                if (fullscreen.value) {
+                    com.iamskorpz.watchioiptv.feature.player.WatchioFullscreenPlayerScreen(
+                        playerState = player.state.collectAsState().value,
+                        playerSettings = com.iamskorpz.watchioiptv.domain.repository.PlayerSettings(),
+                        playerManager = player, contentContext = context,
+                        onPlayPause = {}, onSeek = {}, onRestart = {}, onRetry = {}, onClose = {},
+                    )
+                }
+            }
+        }
+        val reconnect = composeRule.onNodeWithTag("player-recovering", useUnmergedTree = true)
+        val buffering = composeRule.onNodeWithTag("player-buffering", useUnmergedTree = true)
+        composeRule.runOnIdle { fullscreen.value = true }
+        reconnect.assertDoesNotExist()
+        composeRule.runOnIdle { player.emitPlayback(WatchioPlayerState.Buffering(media)) }
+        buffering.assertIsDisplayed()
+        composeRule.runOnIdle { player.emitPlayback(WatchioPlayerState.Recovering("Offline", media)) }
+        reconnect.assertIsDisplayed()
+        buffering.assertDoesNotExist()
+        composeRule.runOnIdle { player.setMetadata(media.copy(positionMs = 2000L)) }
+        reconnect.assertDoesNotExist()
+        composeRule.runOnIdle { fullscreen.value = false }
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { fullscreen.value = true }
+        reconnect.assertDoesNotExist()
+
+        // A segment request fails while buffered audio/video keep advancing. No new Playing callback.
+        repeat(4) { tick ->
+            composeRule.runOnIdle {
+                player.emitPlayback(WatchioPlayerState.Recovering("Checking provider connection...", media.copy(positionMs = 3000L + tick * 500L)))
+            }
+            composeRule.mainClock.advanceTimeBy(500)
+            reconnect.assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun fullscreenPlayerRecoveringShowsReconnectingAndNotFailureErrorPanel() {
         val fakePlayer = FakePlayerManager()
         val recoveringState = WatchioPlayerState.Recovering("Stream reconnecting...", fakePlayer.snapshot())
@@ -4701,6 +4755,11 @@ class LandscapeResponsiveComposeTest {
         private var metadata = WatchioPlayerMetadata()
         private val mutableState = MutableStateFlow<WatchioPlayerState>(WatchioPlayerState.Idle(metadata))
         override val state: StateFlow<WatchioPlayerState> = mutableState
+
+        fun emitPlayback(next: WatchioPlayerState) {
+            metadata = next.metadata
+            mutableState.value = next
+        }
 
         fun setMetadata(newMetadata: WatchioPlayerMetadata) {
             metadata = newMetadata

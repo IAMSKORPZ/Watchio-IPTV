@@ -707,6 +707,9 @@ class Media3WatchioPlayerManager(
                     wasCanceled: Boolean,
                 ) {
                     if (!isCurrentEvent(eventTime) || !exoPlayer.playWhenReady || wasCanceled || endpointRecoveryInProgress || endpointRecoveryGate.hasStarted()) return
+                    // A failed prefetch can coexist with healthy buffered playback. Leave the
+                    // recovery gate available for a stalled load or terminal onPlayerError.
+                    if (exoPlayer.isPlaying) return
                     val media = lastMedia ?: return
                     if (media.sourceType != PlaybackSourceType.Remote || media.recoveryRequest == null) return
                     val failure = error.toPlaybackFailure()

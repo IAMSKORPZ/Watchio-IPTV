@@ -4,6 +4,7 @@ import com.iamskorpz.watchioiptv.core.player.PlaybackMedia
 import com.iamskorpz.watchioiptv.core.player.PlayerReliability
 import com.iamskorpz.watchioiptv.core.player.WatchioPlayerMetadata
 import com.iamskorpz.watchioiptv.core.player.WatchioPlayerState
+import com.iamskorpz.watchioiptv.core.player.advancedSince
 import com.iamskorpz.watchioiptv.core.player.isAudioOnlyPlayback
 import com.iamskorpz.watchioiptv.core.player.isLoadingPlayback
 import org.junit.Assert.assertEquals
@@ -12,6 +13,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerStateModelTest {
+    @Test
+    fun recoveryRequiresProgressWithinSamePlayingLoad() {
+        val start = WatchioPlayerMetadata(positionMs = 2000L, firstFrameRendered = true, hasVideo = true)
+        val playing = WatchioPlayerState.Playing(start)
+        val next = WatchioPlayerState.Recovering("Retry", start.copy(positionMs = 2500L))
+        assertTrue(next.advancedSince(playing))
+        assertTrue(next.copy(metadata = start.copy(positionMs = 3000L)).advancedSince(next))
+        assertFalse(next.advancedSince(next))
+        assertFalse(next.advancedSince(WatchioPlayerState.Paused(start)))
+        assertFalse(next.advancedSince(WatchioPlayerState.Buffering(start)))
+        assertFalse(next.advancedSince(WatchioPlayerState.Connecting(start)))
+        assertFalse(next.advancedSince(WatchioPlayerState.Playing(start.copy(loadGeneration = 1))))
+        assertFalse(next.advancedSince(WatchioPlayerState.Playing(start.copy(sessionId = 1))))
+        assertFalse(next.copy(metadata = start.copy(positionMs = 30000L)).advancedSince(playing))
+        assertFalse(next.copy(metadata = start.copy(positionMs = 500L)).advancedSince(playing))
+    }
+
     @Test
     fun loadingAndAudioOnlyStatesFollowPlayerEvidence() {
         val metadata = WatchioPlayerMetadata(hasAudio = true, hasVideo = false)

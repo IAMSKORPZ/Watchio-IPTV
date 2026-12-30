@@ -87,6 +87,7 @@ import com.iamskorpz.watchioiptv.core.device.detectDeviceInput
 import com.iamskorpz.watchioiptv.domain.model.InputMode
 import com.iamskorpz.watchioiptv.core.player.WatchioPlayerMetadata
 import com.iamskorpz.watchioiptv.core.player.WatchioPlayerState
+import com.iamskorpz.watchioiptv.core.player.advancedSince
 import com.iamskorpz.watchioiptv.core.player.shouldKeepScreenOn
 import com.iamskorpz.watchioiptv.core.player.isAudioOnlyPlayback
 import com.iamskorpz.watchioiptv.core.player.isLoadingPlayback
@@ -802,7 +803,20 @@ fun WatchioFullscreenPlayerScreen(
         }
 
         // Center HUD: Recovering / Reconnecting (non-terminal compact indicator)
-        if (playerState is WatchioPlayerState.Recovering) {
+        var previousState by remember(playerManager) { mutableStateOf(playerState) }
+        val advancing = remember(playerManager, playerState) {
+            playerState is WatchioPlayerState.Recovering && playerState.advancedSince(previousState)
+        }
+        var showReconnect by remember(playerManager, playerState) { mutableStateOf(!advancing) }
+        LaunchedEffect(playerManager, playerState) {
+            previousState = playerState
+            if (advancing) {
+                // A final position change alone must not hide a sustained outage.
+                delay(750L)
+                showReconnect = true
+            }
+        }
+        if (playerState is WatchioPlayerState.Recovering && showReconnect) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
