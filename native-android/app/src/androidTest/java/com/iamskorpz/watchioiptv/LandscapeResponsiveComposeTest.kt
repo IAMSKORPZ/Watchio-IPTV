@@ -688,6 +688,8 @@ class LandscapeResponsiveComposeTest {
             nowNext = LiveTvNowNext(
                 currentTitle = "Alloa Athletic v Montrose",
                 nextTitle = "Post Match Live",
+                laterTitle = "Highlights",
+                laterStartEpochMs = 1_704_081_600_000L,
                 progress = 0.5f,
                 currentDescription = "League 1 coverage from Alloa.",
                 currentStartEpochMs = 1_704_070_800_000L,
@@ -700,6 +702,12 @@ class LandscapeResponsiveComposeTest {
         assertTrue(composeRule.onAllNodesWithText("01:00 - 03:00").fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("NEXT").fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("Post Match Live").fetchSemanticsNodes().isNotEmpty())
+        val panel = composeRule.onAllNodesWithTag("live-epg-panel", useUnmergedTree = true)[0].getUnclippedBoundsInRoot()
+        val slots = listOf("NOW", "NEXT", "LATER").map {
+            composeRule.onAllNodesWithText(it, useUnmergedTree = true)[0].getUnclippedBoundsInRoot()
+        }
+        assertTrue(slots.first().top >= panel.top && slots.last().bottom <= panel.bottom)
+        assertTrue(slots.zipWithNext().all { (first, second) -> first.bottom <= second.top })
     }
 
     @Test

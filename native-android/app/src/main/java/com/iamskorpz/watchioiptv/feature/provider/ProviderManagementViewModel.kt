@@ -12,6 +12,8 @@ import com.iamskorpz.watchioiptv.data.xtream.AccountValidationResult
 import com.iamskorpz.watchioiptv.data.xtream.EndpointAttemptFailure
 import com.iamskorpz.watchioiptv.data.xtream.WatchioEndpointManager
 import com.iamskorpz.watchioiptv.data.xtream.ProviderHealthState
+import com.iamskorpz.watchioiptv.data.xtream.ProviderAuthentication
+import com.iamskorpz.watchioiptv.data.xtream.ProviderConnectivity
 import com.iamskorpz.watchioiptv.data.xtream.XtreamRepository
 import com.iamskorpz.watchioiptv.domain.model.ProviderType
 import com.iamskorpz.watchioiptv.domain.model.WatchioProvider
@@ -151,7 +153,9 @@ class ProviderManagementViewModel(
                 movieCount = counts.movies,
                 seriesCount = counts.series,
                 refreshState = if (current.refreshingProviderId == provider.id) "Refreshing..." else provider.lastRefreshAtEpochMs?.let { "Updated" } ?: "Idle",
-                accountState = accounts[provider.id] ?: ProviderAccountState.NotChecked,
+                accountState = accounts[provider.id] ?: startupAccountState(
+                    provider, selectedProviderId, endpoints.activeUrl, endpoints.health,
+                ),
             )
         }
         current.copy(
@@ -248,6 +252,19 @@ class ProviderManagementViewModel(
         val health: ProviderHealthState,
     )
 }
+
+internal fun startupAccountState(
+    provider: WatchioProvider,
+    selected: ProviderId?,
+    activeUrl: String?,
+    health: ProviderHealthState,
+): ProviderAccountState = if (
+    provider.enabled && provider.type == ProviderType.Xtream && provider.id == selected &&
+    !activeUrl.isNullOrBlank() && provider.serverUrl == activeUrl &&
+    health.validatedProvider == provider.id.value &&
+    health.authentication == ProviderAuthentication.Verified &&
+    health.connectivity == ProviderConnectivity.Connected
+) ProviderAccountState.Verified else ProviderAccountState.NotChecked
 
 internal fun AccountValidationResult.Blocked.toProviderAccountState(): ProviderAccountState = when (reason) {
     AccountBlockReason.Expired -> ProviderAccountState.Expired

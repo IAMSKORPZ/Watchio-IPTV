@@ -57,6 +57,29 @@ class ThemeStartupPersistenceTest {
         }
     }
 
+    @Test fun generalSettingsSurviveReopenWithoutChangingProviderOrAutoplay() = runBlocking {
+        val provider = ProviderId("synthetic")
+        session {
+            assertEquals("HH:mm", playerSettings.first().general.clockPattern)
+            setSelectedProviderId(provider)
+            setAutoPlayNextEpisode(false)
+            updateGeneral { it.copy(twelveHour = true, channelGuide = true, nextDelay = 30, historyLimit = 10) }
+            updateGeneral { it.copy(playlistAgent = "Watchio-Test", language = "en", subtitles = "on", autoClean = true) }
+            val invalid = runCatching { updateGeneral { it.copy(playlistAgent = "bad\r\nOther: injected") } }
+            assertEquals(true, invalid.exceptionOrNull() is IllegalArgumentException)
+        }
+        session {
+            val settings = playerSettings.first()
+            assertEquals(provider, selectedProviderId.first())
+            assertEquals(false, settings.autoPlayNextEpisode)
+            assertEquals("h:mm a", settings.general.clockPattern)
+            assertEquals(com.iamskorpz.watchioiptv.domain.repository.GeneralSettings(
+                twelveHour = true, channelGuide = true, nextDelay = 30, historyLimit = 10,
+                playlistAgent = "Watchio-Test", language = "en", subtitles = "on", autoClean = true,
+            ), settings.general)
+        }
+    }
+
     @Test fun firstAppearanceAfterReopenPreservesPresetInputAndProvider() = runBlocking {
         val provider = ProviderId("synthetic")
         session {

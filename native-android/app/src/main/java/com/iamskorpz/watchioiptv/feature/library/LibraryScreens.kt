@@ -671,6 +671,12 @@ private fun ResultRow(title: String, subtitle: String, onClick: () -> Unit) {
     }
 }
 
+internal fun searchRoute(type: ContentType, id: String, selectLive: (String) -> Unit): String {
+    if (type != ContentType.Live) return contentRoute(type, id)
+    if (id.isNotBlank()) selectLive(id)
+    return "live"
+}
+
 fun contentRoute(type: ContentType, id: String): String = when (type) {
     ContentType.Live -> if (id.isNotBlank()) "live/$id" else "live"
     ContentType.Movie -> "movies/$id"

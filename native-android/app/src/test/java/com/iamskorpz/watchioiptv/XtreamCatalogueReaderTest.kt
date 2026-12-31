@@ -58,6 +58,48 @@ class XtreamCatalogueReaderTest {
         }
     }
 
+    @Test fun interruptedMoviesReopenOnceAndReturnOnlyCompleteReplacement() = runBlocking {
+        MockWebServer().use { server ->
+            val api = Retrofit.Builder().baseUrl(server.url("/")).build().create(XtreamApi::class.java)
+            fun interrupt() = server.enqueue(MockResponse()
+                .setBody((1..4000).joinToString(",", "[", "]") { """{"stream_id":$it}""" })
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            val timings = mutableListOf<String>()
+            suspend fun movies() = readXtreamCatalogue(XtreamVodStreamDto.serializer(),
+                { api.vodStreams("fixture", "fixture") }, retryInterruptedBody = true,
+                timing = { timings.add(it) }) { _, dto -> dto.streamId }
+            interrupt()
+            server.enqueue(MockResponse().setBody("""[{"stream_id":9090}]"""))
+            assertEquals(listOf("9090"), movies())
+            assertEquals(2, timings.size)
+            assertTrue(timings.first().endsWith("failedAt=body"))
+            assertTrue(timings.last().endsWith("failedAt=none"))
+            assertTrue(timings.none { "fixture" in it || "http" in it })
+            assertEquals(2, server.requestCount)
+            interrupt()
+            interrupt()
+            server.enqueue(MockResponse().setResponseCode(400))
+            assertTrue(runCatching { movies() }.exceptionOrNull() is IOException)
+            assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test fun malformedOrDeniedMoviesDoNotRetry() = runBlocking {
+        for (code in listOf(200, 400, 401, 403, 404)) {
+            var calls = 0
+            val failure = runCatching {
+                readXtreamCatalogue(XtreamVodStreamDto.serializer(), {
+                    calls++
+                    if (code != 200) throw HttpException(retrofit2.Response.error<Any>(code, "".toResponseBody()))
+                    """[{"stream_id":3},""".toResponseBody()
+                }, retryInterruptedBody = true) { _, dto -> dto.streamId }
+            }.exceptionOrNull()
+            assertEquals(1, calls)
+            if (code == 200) assertTrue(failure is kotlinx.serialization.SerializationException)
+            else assertEquals(code, (failure as HttpException).code())
+        }
+    }
+
     @Test fun rejectsTruncationAndInterruptedBodies() = runBlocking {
         val malformed = runCatching {
             readXtreamCatalogue(XtreamVodStreamDto.serializer(), { """[{"stream_id":1},""".toResponseBody() }) { _, dto ->

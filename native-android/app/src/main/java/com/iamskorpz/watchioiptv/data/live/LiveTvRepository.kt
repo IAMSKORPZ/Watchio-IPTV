@@ -70,7 +70,11 @@ open class LiveTvRepository(
         }.let { channels ->
             when (category.kind) {
                 LiveTvCategoryKind.Favorites -> channels.filter { it.isFavorite }
-                LiveTvCategoryKind.History -> historyIds.mapNotNull { id -> channels.firstOrNull { it.id == id } }
+                LiveTvCategoryKind.History -> {
+                    val limit = settingsRepository?.playerSettings?.first()?.general?.historyLimit ?: 0
+                    historyIds.asSequence().mapNotNull { id -> channels.firstOrNull { it.id == id } }
+                        .take(if (limit > 0) limit else Int.MAX_VALUE).toList()
+                }
                 else -> channels
             }
         }

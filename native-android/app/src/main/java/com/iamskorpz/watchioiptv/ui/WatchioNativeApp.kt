@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.size
@@ -133,13 +134,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.iamskorpz.watchioiptv.core.di.AppContainer
+import com.iamskorpz.watchioiptv.LocalGeneral
+import com.iamskorpz.watchioiptv.WatchioNativeApplication
+import com.iamskorpz.watchioiptv.domain.repository.GeneralSettings
 import com.iamskorpz.watchioiptv.data.refresh.Preparation
+import com.iamskorpz.watchioiptv.data.refresh.observePreparationWait
 import com.iamskorpz.watchioiptv.data.refresh.nextRefresh
 import com.iamskorpz.watchioiptv.data.refresh.syncSections
 import com.iamskorpz.watchioiptv.core.device.DeviceInputDetection
@@ -163,6 +167,7 @@ import com.iamskorpz.watchioiptv.feature.library.GlobalSearchViewModel
 import com.iamskorpz.watchioiptv.feature.library.MyListScreen
 import com.iamskorpz.watchioiptv.feature.library.MyListViewModel
 import com.iamskorpz.watchioiptv.feature.library.contentRoute
+import com.iamskorpz.watchioiptv.feature.library.searchRoute
 import com.iamskorpz.watchioiptv.feature.movies.MovieDetailsScreen
 import com.iamskorpz.watchioiptv.feature.movies.MoviePlayerScreen
 import com.iamskorpz.watchioiptv.feature.movies.MoviesScreen
@@ -235,6 +240,7 @@ import com.iamskorpz.watchioiptv.ui.components.WatchioCard
 import com.iamskorpz.watchioiptv.ui.components.WatchioSurfaceRole
 import com.iamskorpz.watchioiptv.ui.components.WatchioFocusableCard
 import com.iamskorpz.watchioiptv.ui.components.WatchioPageHeader
+import com.iamskorpz.watchioiptv.ui.components.HeaderLogo
 import com.iamskorpz.watchioiptv.ui.components.WatchioProgressBar
 import com.iamskorpz.watchioiptv.ui.components.WatchioScreenHeader
 import com.iamskorpz.watchioiptv.ui.icons.WatchioIcon
@@ -346,6 +352,7 @@ internal fun guideFullscreenContext(
     state: TvGuideUiState,
     preview: (WatchioGuideChannel) -> Unit,
     close: () -> Unit,
+    clockPattern: String = "HH:mm",
 ): PlayerContentContext.Live {
     val index = state.channels.indexOfFirst { it.channelId == state.previewChannelId }
     val channel = state.channels.getOrNull(index)
@@ -360,8 +367,8 @@ internal fun guideFullscreenContext(
         channelName = channel?.displayName ?: "Live TV",
         channelLogoUrl = channel?.logo,
         programmeTitle = programme?.title ?: "Live Broadcast",
-        programmeStartTime = formatEpochToTime(programme?.startUtcMs),
-        programmeEndTime = formatEpochToTime(programme?.endUtcMs),
+        programmeStartTime = formatEpochToTime(programme?.startUtcMs, clockPattern),
+        programmeEndTime = formatEpochToTime(programme?.endUtcMs, clockPattern),
         programmeProgress = programme?.progress,
         hasPreviousChannel = canSwitch,
         hasNextChannel = canSwitch,
@@ -401,7 +408,8 @@ internal fun closeLiveFullscreen(
 
 internal fun navigateHomeAsRoot(navController: NavHostController) {
     navController.navigate("home") {
-        popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+        // Bootstrap has already been popped when onboarding completes. The graph remains.
+        popUpTo(navController.graph.id)
         launchSingleTop = true
     }
 }
@@ -469,7 +477,7 @@ fun WatchioNativeApp(
         val route = currentBackStackEntry?.destination?.route.orEmpty()
         if (sessionBlocked != null && route != "bootstrap" && !route.startsWith("providers/") && route != "quick-login") {
             navController.navigate("bootstrap") {
-                popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+                popUpTo(navController.graph.id)
                 launchSingleTop = true
             }
         }
@@ -477,7 +485,7 @@ fun WatchioNativeApp(
     LaunchedEffect(container) {
         container.playbackAccountBlocked.collect {
             navController.navigate("bootstrap") {
-                popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+                popUpTo(navController.graph.id)
                 launchSingleTop = true
             }
         }
@@ -562,7 +570,7 @@ fun WatchioNativeApp(
                                 container.providerRepository,
                                 container.settingsRepository,
                                 detectedDeviceInput.inputMode,
-                                container.xtreamRepository::validateStartupAccount,
+                                { id -> container.xtreamRepository.validateStartupAccount(id, container.contentSync::hasCurrentCatalogue) },
                                 container.offlineMovieDownloadRepository::hasPlayableDownloads,
                             ) as T
                         }
@@ -643,18 +651,21 @@ fun WatchioNativeApp(
                     if (state.providersLoaded && state.providerId != null) QuickLoginBootstrapTrace.finishUiReady()
                 }
                 val selected = state.providerId
-                var preparation by remember(selected) { mutableStateOf(Preparation()) }
                 var attempt by remember(selected) { mutableStateOf(0) }
-                var useCache by androidx.compose.runtime.saveable.rememberSaveable(selected?.value) { mutableStateOf(false) }
-                LaunchedEffect(state.providersLoaded, state.providerType, selected, attempt, useCache) {
+                var preparation by remember(selected, attempt) { mutableStateOf(Preparation()) }
+                var retryGuide by remember(selected) { mutableStateOf(false) }
+                LaunchedEffect(state.providersLoaded, state.providerType, selected, attempt) {
                     if (state.providersLoaded && state.providerType == ProviderType.Xtream && selected != null) {
-                        if (!useCache) {
-                            val retryGuide = preparation.guideUnavailable
-                            preparation = Preparation()
+                        observePreparationWait(onWait = { late ->
+                            android.util.Log.i("WatchioPrep", "waiting stage=${preparation.stage} overdue=$late")
+                        }) {
                             container.contentSync.prepare(selected, retryGuide = retryGuide) { preparation = it }
                         }
-                        if (preparation.ready || useCache) container.catalogAutoRefreshScheduler.onHomeReady(selected)
                     }
+                }
+                LaunchedEffect(selected, preparation.ready, state.providersLoaded, state.providerType) {
+                    if (state.providersLoaded && state.providerType == ProviderType.Xtream && selected != null &&
+                        preparation.ready) container.catalogAutoRefreshScheduler.onHomeReady(selected)
                 }
                 LaunchedEffect(state.providersLoaded, state.providerType) {
                     if (state.providersLoaded && state.providerType != ProviderType.Xtream) {
@@ -665,13 +676,10 @@ fun WatchioNativeApp(
                 }
                 if (!state.providersLoaded || state.providerType != ProviderType.Xtream || selected == null) {
                     BootstrapLoadingScreen()
-                } else if (!preparation.ready && !useCache) {
+                } else if (!preparation.ready) {
                     ContentPreparationScreen(
                         preparation,
-                        retry = { attempt++ },
-                        cached = { useCache = true },
-                        downloads = { navController.navigate("downloads") },
-                        providers = { navController.navigate("providers/settings") },
+                        retry = { retryGuide = preparation.guideUnavailable; attempt++ },
                     )
                 } else HomeScreen(
                     providerSummary = state.providerSummary,
@@ -798,7 +806,7 @@ fun WatchioNativeApp(
                     onBack = {
                         if (state.providers.isNotEmpty()) {
                             navController.navigate("home") {
-                                popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+                                popUpTo(navController.graph.id)
                                 launchSingleTop = true
                             }
                         } else {
@@ -821,7 +829,7 @@ fun WatchioNativeApp(
                     onAddM3uFileProvider = { navController.navigate("providers/m3u/file/add") },
                     onBack = {
                         navController.navigate("home") {
-                            popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+                            popUpTo(navController.graph.id)
                             launchSingleTop = true
                         }
                     },
@@ -851,7 +859,10 @@ fun WatchioNativeApp(
                     onScope = searchViewModel::setScope,
                     onResult = { result ->
                         searchViewModel.recordCurrentQuery()
-                        navController.navigate(contentRoute(result.contentType, result.contentId))
+                        val route = searchRoute(result.contentType, result.contentId) { id ->
+                            navController.currentBackStackEntry?.savedStateHandle?.set("watchChannel", arrayOf(result.providerId.value, id))
+                        }
+                        navController.navigate(route)
                     },
                     onBack = { navController.popBackStack() },
                     onRecent = searchViewModel::selectRecent,
@@ -1147,7 +1158,10 @@ fun WatchioNativeApp(
                     liveEntry.savedStateHandle.remove<Boolean>("restoreLiveRow") == true
                 }
                 val requestedChannel = pendingLiveChannel
-                val liveViewModel: LiveTvViewModel = viewModel(factory = liveTvFactory(container, requestedChannel))
+                val searchChannel = remember(liveEntry) {
+                    navController.previousBackStackEntry?.savedStateHandle?.remove<Array<String>>("watchChannel")
+                }
+                val liveViewModel: LiveTvViewModel = viewModel(factory = liveTvFactory(container, requestedChannel, searchChannel))
                 val state by liveViewModel.combinedState.collectAsStateWithLifecycle()
                 LaunchedEffect(requestedChannel, state.first.selectedChannel, state.second) {
                     if (
@@ -1239,7 +1253,7 @@ fun WatchioNativeApp(
                             container.playerManager.pause()
                         } else container.playerManager.play()
                     }
-                    guideFullscreenContext(state, guide::previewChannel) { navController.popBackStack() }
+                    guideFullscreenContext(state, guide::previewChannel, { navController.popBackStack() }, LocalGeneral.current.clockPattern)
                 } else {
                     val liveBackStackEntry = remember(backStackEntry) {
                         runCatching { navController.getBackStackEntry("live") }.getOrNull()
@@ -1262,8 +1276,8 @@ fun WatchioNativeApp(
                         channelName = selected?.name ?: "Live TV",
                         channelLogoUrl = selected?.logoUrl,
                         programmeTitle = nowNext.currentTitle ?: "Live Broadcast",
-                        programmeStartTime = formatEpochToTime(nowNext.currentStartEpochMs),
-                        programmeEndTime = formatEpochToTime(nowNext.currentEndEpochMs),
+                        programmeStartTime = formatEpochToTime(nowNext.currentStartEpochMs, LocalGeneral.current.clockPattern),
+                        programmeEndTime = formatEpochToTime(nowNext.currentEndEpochMs, LocalGeneral.current.clockPattern),
                         programmeProgress = nowNext.progress,
                         hasPreviousChannel = liveViewModel.hasPreviousChannel(),
                         hasNextChannel = liveViewModel.hasNextChannel(),
@@ -1450,6 +1464,8 @@ fun WatchioNativeApp(
             }
             composable("settings") {
                 SettingsRootScreen(
+                    onGeneral = { navController.navigate("settings/general") },
+                    onTime = { navController.navigate("settings/time") },
                     onProviderManagement = { navController.navigate("providers/settings") },
                     onAccount = { navController.navigate("settings/account") },
                     onQuickLogin = { navController.navigate("quick-login") },
@@ -1466,6 +1482,25 @@ fun WatchioNativeApp(
                     onBack = { navController.popBackStack() },
                 )
             }
+            composable("settings/general") {
+                val vm: SettingsViewModel = viewModel(factory = settingsFactory(container))
+                val state by vm.state.collectAsStateWithLifecycle()
+                SettingsDetailScreen("General Settings", onBack = { navController.popBackStack() }) {
+                    GeneralSettingsContent(state.playerSettings.autoPlayNextEpisode, vm)
+                }
+            }
+            composable("settings/time") {
+                val vm: SettingsViewModel = viewModel(factory = settingsFactory(container))
+                SettingsDetailScreen("Time Format", onBack = { navController.popBackStack() }) {
+                    val twelve = LocalGeneral.current.twelveHour
+                    listOf(false, true).forEach { option ->
+                        SettingsRow(if (option) "12-hour" else "24-hour", WatchioIconKind.Guide,
+                            Modifier.testTag(if (option) "time-12" else "time-24"),
+                            subtitle = if (option) "8:30 PM" else "20:30", chosen = twelve == option,
+                            onClick = { vm.updateGeneral { it.copy(twelveHour = option) } })
+                    }
+                }
+            }
             composable("settings/account") {
                 val accountViewModel: AccountInformationViewModel = viewModel(factory = accountInformationFactory(container))
                 val state by accountViewModel.state.collectAsStateWithLifecycle()
@@ -1480,7 +1515,6 @@ fun WatchioNativeApp(
                     PlayerSettingsContent(
                         state = state,
                         onAutoResume = settingsViewModel::setAutoResume,
-                        onAutoPlayNextEpisode = settingsViewModel::setAutoPlayNextEpisode,
                         onAutoPlayLive = settingsViewModel::setAutoPlayLiveChannel,
                         onRememberLastLive = settingsViewModel::setRememberLastLiveChannel,
                         onShowControls = settingsViewModel::setShowPlayerControls,
@@ -2209,14 +2243,14 @@ private fun com.iamskorpz.watchioiptv.data.xtream.ProviderAuthentication.toDispl
 
 internal fun navigateLoginAsRoot(navController: NavHostController) {
     navController.navigate("providers/xtream/add") {
-        popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+        popUpTo(navController.graph.id)
         launchSingleTop = true
     }
 }
 
 internal fun navigateDownloadsAsRoot(navController: NavHostController) {
     navController.navigate("downloads?offlineOnly=true") {
-        popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+        popUpTo(navController.graph.id)
         launchSingleTop = true
     }
 }
@@ -2315,9 +2349,11 @@ internal fun XtreamProviderScreen(
                     .testTag("xtream-login-panel"),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                WatchioLogoMark()
-                Spacer(Modifier.height(4.dp))
-                Text("WATCHIO", color = colors.seriesAccent, style = type.label, fontWeight = FontWeight.Bold)
+                HeaderLogo(home = true, modifier = Modifier.widthIn(max = 210.dp).fillMaxWidth().aspectRatio(3f)) {
+                    WatchioLogoMark()
+                    Spacer(Modifier.height(4.dp))
+                    Text("WATCHIO", color = colors.seriesAccent, style = type.label, fontWeight = FontWeight.Bold)
+                }
                 Spacer(Modifier.height(2.dp))
                 Text("Add Your Provider", color = colors.textPrimary, style = type.screenTitle, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Text("Enter your account details to continue", color = colors.textSecondary, style = type.body, textAlign = TextAlign.Center)
@@ -2912,7 +2948,7 @@ internal fun HomeTopBar(
     val colors = LocalWatchioColors.current
     val spacing = LocalWatchioSpacing.current
     val type = LocalWatchioTypography.current
-    val timeText = now.format(DateTimeFormatter.ofPattern("HH:mm"))
+    val timeText = now.format(DateTimeFormatter.ofPattern(LocalGeneral.current.clockPattern))
     val dateText = now.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().testTag("home-header")) {
         val compact = maxWidth < 720.dp
@@ -2927,10 +2963,12 @@ internal fun HomeTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacing.xs),
             ) {
-                WatchioLogoMark()
-                Column {
-                    Text("Watchio", color = colors.textPrimary, style = type.screenTitle, fontWeight = FontWeight.Bold, maxLines = 1)
-                    if (!compact) Text("IPTV", color = colors.textSecondary, style = type.body, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                HeaderLogo(home = true, modifier = Modifier.fillMaxWidth().height(LocalWatchioIconSizes.current.lg + 18.dp)) {
+                    WatchioLogoMark()
+                    Column {
+                        Text("Watchio", color = colors.textPrimary, style = type.screenTitle, fontWeight = FontWeight.Bold, maxLines = 1)
+                        if (!compact) Text("IPTV", color = colors.textSecondary, style = type.body, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
                 }
             }
             Column(modifier = Modifier.width(if (compact) 92.dp else 132.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -3513,6 +3551,8 @@ private fun footballDataSettingsFactory(container: AppContainer): ViewModelProvi
 
 @Composable
 private fun SettingsRootScreen(
+    onGeneral: () -> Unit,
+    onTime: () -> Unit,
     onContent: () -> Unit,
     onProviderManagement: () -> Unit,
     onAccount: () -> Unit,
@@ -3533,8 +3573,12 @@ private fun SettingsRootScreen(
     var group by rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
     var rootTarget by rememberSaveable { mutableStateOf("") }
     var panelTarget by rememberSaveable { mutableStateOf("") }
+    var integrations by rememberSaveable { mutableStateOf(false) }
+    var comingSoon by rememberSaveable { mutableStateOf<String?>(null) }
     val panels = remember(colors) {
         listOf(
+            SettingsCategory("General Settings", "Playback defaults, guide and storage", WatchioIconKind.Settings, colors.focusGlow, onGeneral, "settings-general"),
+            SettingsCategory("Time Format", "Clock and programme guide", WatchioIconKind.Guide, colors.focusGlow, onTime, "settings-time"),
             SettingsCategory("Provider Management", "Manage IPTV providers", WatchioIconKind.Provider, WatchioIconKind.Provider.identityColor(), onProviderManagement, "settings-provider-management"),
             SettingsCategory("Account Information", "View your account details", WatchioIconKind.Account, WatchioIconKind.Account.identityColor(), onAccount, "settings-account-information"),
             SettingsCategory("Quick Login", "Move your login from phone to TV", WatchioIconKind.QuickLogin, WatchioIconKind.QuickLogin.identityColor(), onQuickLogin, "settings-quick-login"),
@@ -3548,11 +3592,17 @@ private fun SettingsRootScreen(
             SettingsCategory("Appearance", "Theme and visual customization", WatchioIconKind.Appearance, WatchioIconKind.Appearance.identityColor(), onAppearance, "settings-appearance"),
             SettingsCategory("Backup & Restore", "Export and restore application data", WatchioIconKind.BackupRestore, WatchioIconKind.BackupRestore.identityColor(), onBackup, "settings-backup-restore"),
             SettingsCategory("Check for Updates", "Check for a newer Watchio version", WatchioIconKind.Updates, WatchioIconKind.Updates.identityColor(), onUpdates, "settings-check-updates"),
+            SettingsCategory("Integrations", "Preview upcoming services", WatchioIconKind.Settings, WatchioIconKind.Settings.identityColor(), { integrations = true }, "settings-integrations"),
         )
     }
     val byTag = panels.associateBy { it.testTag }
     val page = group
-    val categories = page?.tags?.map(byTag::getValue) ?: SettingsGroup.entries.map { section ->
+    val categories = if (integrations) {
+        listOf("Google Drive", "Trakt TV", "OpenSubtitles").map { service ->
+            SettingsCategory("$service integration", "Coming soon", WatchioIconKind.ComingSoon,
+                colors.focusGlow, { comingSoon = service }, "integration-${service.lowercase().replace(" ", "-")}")
+        }
+    } else page?.tags?.map(byTag::getValue) ?: SettingsGroup.entries.map { section ->
         val first = byTag.getValue(section.tags.first())
         if (section == SettingsGroup.Parental) first else first.copy(
             title = section.label,
@@ -3561,17 +3611,35 @@ private fun SettingsRootScreen(
             onClick = { panelTarget = ""; group = section },
         )
     }
-    val back = { if (page == null) onBack() else group = null }
+    val back = {
+        if (integrations) integrations = false else if (page == null) onBack() else group = null
+    }
     BackHandler(onBack = back)
+    comingSoon?.let { service ->
+        val dismiss = { comingSoon = null }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            containerColor = colors.surfaceCard,
+            title = { Text("$service integration", color = colors.textPrimary) },
+            text = { Text("Coming soon", color = colors.textSecondary, modifier = Modifier.testTag("integration-coming-soon")) },
+            confirmButton = {
+                val focus = remember { FocusRequester() }
+                TextButton(onClick = dismiss, modifier = Modifier.focusRequester(focus).testTag("integration-back")) {
+                    Text("Back", color = colors.textPrimary)
+                }
+                LaunchedEffect(Unit) { focus.requestFocus() }
+            },
+        )
+    }
     Box(Modifier.fillMaxSize().testTag("settings-root")) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 34.dp, vertical = 24.dp),
         ) {
-            SettingsHeader(title = page?.label?.uppercase() ?: "SETTINGS", onBack = back)
+            SettingsHeader(title = if (integrations) "INTEGRATIONS" else page?.label?.uppercase() ?: "SETTINGS", onBack = back)
             Spacer(Modifier.height(spacing.md))
-            androidx.compose.runtime.key(page) {
+            androidx.compose.runtime.key(page, integrations) {
                 val target = remember { if (page == null) rootTarget else panelTarget }
                 val index = categories.indexOfFirst { it.testTag == target }.coerceAtLeast(0)
                 val focus = remember { FocusRequester() }
@@ -3598,7 +3666,7 @@ private fun SettingsRootScreen(
                         } else {
                             SettingsRow(category.title, category.icon, targetModifier.testTag(category.testTag),
                                 subtitle = category.subtitle) {
-                                panelTarget = category.testTag
+                                if (!integrations) panelTarget = category.testTag
                                 category.onClick()
                             }
                         }
@@ -4139,10 +4207,82 @@ internal fun StreamFormatSettingsContent(
 }
 
 @Composable
+private fun GeneralSettingsContent(autoplay: Boolean, vm: SettingsViewModel) {
+    val settings = LocalGeneral.current
+    val app = LocalContext.current.applicationContext as WatchioNativeApplication
+    val scope = rememberCoroutineScope()
+    val languages = mapOf("" to "Device default", "en" to "English", "fr" to "French", "de" to "German",
+        "it" to "Italian", "pl" to "Polish", "es" to "Spanish", "pt" to "Portuguese", "ar" to "Arabic")
+    SettingsSection("CHANNEL LIST")
+    BooleanSettingCard("Show EPG in channel list", "Show the current programme when available.", settings.channelGuide) {
+        vm.updateGeneral { it.copy(channelGuide = !it.channelGuide) }
+    }
+    if (settings.channelGuide) {
+        BooleanSettingCard("Show next programme", "Include what follows the current programme.", settings.fullGuide) {
+            vm.updateGeneral { it.copy(fullGuide = !it.fullGuide) }
+        }
+    }
+    ChoiceSettingRow("Channel history limit", "history-limit", listOf(0, 10, 20, 30, 50, 100), settings.historyLimit,
+        { if (it == 0) "All saved" else "$it" }, { "$it" },
+        { limit -> vm.updateGeneral { it.copy(historyLimit = limit) } })
+    SettingsSection("PLAYBACK")
+    BooleanSettingCard("Auto Play Next Episode", "Automatically continue to the next episode.", autoplay) {
+        vm.setAutoPlayNextEpisode(!autoplay)
+    }
+    ChoiceSettingRow("Next episode countdown", "next-delay", listOf(5, 10, 15, 20, 30), settings.nextDelay,
+        { "$it seconds" }, { "$it" }, { delay -> vm.updateGeneral { it.copy(nextDelay = delay) } }, enabled = autoplay)
+    ChoiceSettingRow("Preferred audio language", "audio-language", languages.keys.toList(), settings.language,
+        { languages[it] ?: "Device default" }, { it.ifEmpty { "default" } },
+        { language -> vm.updateGeneral { it.copy(language = language) } })
+    ChoiceSettingRow("Subtitles", "subtitle-mode", listOf("auto", "on", "off"), settings.subtitles,
+        { when (it) { "on" -> "On when available"; "off" -> "Off"; else -> "Automatic" } }, { it },
+        { mode -> vm.updateGeneral { it.copy(subtitles = mode) } })
+    SettingsSection("PLAYLISTS")
+    var editing by remember { mutableStateOf(false) }
+    SettingsRow("Playlist HTTP User-Agent", WatchioIconKind.StreamFormat, Modifier.testTag("playlist-agent"),
+        subtitle = "For URL playlists without a custom override", value = settings.playlistAgent.ifBlank { "Watchio default" }) { editing = true }
+    if (editing) {
+        var agent by remember { mutableStateOf(settings.playlistAgent) }
+        AlertDialog(onDismissRequest = { editing = false }, title = { Text("Playlist HTTP User-Agent") },
+            text = {
+                OutlinedTextField(value = agent, onValueChange = { agent = it }, singleLine = true,
+                    isError = !GeneralSettings.validAgent(agent), placeholder = { Text("Watchio default") },
+                    supportingText = { Text("Up to 160 printable ASCII characters. Leave blank to reset.") })
+            },
+            confirmButton = {
+                TextButton(enabled = GeneralSettings.validAgent(agent), onClick = {
+                    val saved = agent.trim()
+                    vm.updateGeneral { it.copy(playlistAgent = saved) }
+                    editing = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancel") } })
+    }
+    SettingsSection("ARTWORK CACHE")
+    BooleanSettingCard("Automatic cleanup", "Clear cached images on cold launch. Downloads stay saved.", settings.autoClean) {
+        vm.updateGeneral { it.copy(autoClean = !it.autoClean) }
+    }
+    var cacheStatus by remember { mutableStateOf("Only cached artwork will be removed.") }
+    var clearing by remember { mutableStateOf(false) }
+    SettingsRow("Clear Now", WatchioIconKind.Settings, Modifier.testTag("clear-artwork"), subtitle = cacheStatus, enabled = !clearing) {
+        clearing = true
+        scope.launch {
+            try {
+                app.clearArtworkCache()
+                cacheStatus = "Artwork cache cleared."
+            } catch (_: java.io.IOException) {
+                cacheStatus = "Could not clear the artwork cache. Try again."
+            } finally {
+                clearing = false
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlayerSettingsContent(
     state: SettingsUiState,
     onAutoResume: (Boolean) -> Unit,
-    onAutoPlayNextEpisode: (Boolean) -> Unit,
     onAutoPlayLive: (Boolean) -> Unit,
     onRememberLastLive: (Boolean) -> Unit,
     onShowControls: (Boolean) -> Unit,
@@ -4162,12 +4302,6 @@ private fun PlayerSettingsContent(
             description = "Use saved movie and episode progress for normal play.",
             checked = settings.autoResume,
             onClick = { onAutoResume(!settings.autoResume) },
-        )
-        BooleanSettingCard(
-            title = "Auto Play Next Episode",
-            description = "Automatically play the next episode when the current one ends.",
-            checked = settings.autoPlayNextEpisode,
-            onClick = { onAutoPlayNextEpisode(!settings.autoPlayNextEpisode) },
         )
         BooleanSettingCard(
             title = "Auto Play Live Channel",
@@ -4321,9 +4455,6 @@ internal fun EpgSettingsContent(
 internal fun ContentPreparationScreen(
     state: Preparation,
     retry: () -> Unit,
-    cached: () -> Unit,
-    downloads: () -> Unit,
-    providers: () -> Unit,
 ) {
     val colors = LocalWatchioColors.current
     val first = remember { FocusRequester() }
@@ -4332,27 +4463,26 @@ internal fun ContentPreparationScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("Watchio", color = colors.liveTvAccent, fontWeight = FontWeight.Bold)
+        HeaderLogo(home = true, modifier = Modifier.widthIn(max = 210.dp).fillMaxWidth().aspectRatio(3f)) {
+            Text("Watchio", color = colors.liveTvAccent, fontWeight = FontWeight.Bold)
+        }
         Text(when {
             state.guideUnavailable -> "TV Guide unavailable"
             state.failed -> "Couldn’t finish setup"
+            state.dueOnly -> "Updating content"
             else -> "Preparing your content"
         }, color = colors.textPrimary,
             style = LocalWatchioTypography.current.cardTitle)
         if (!state.failed) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(0.7f), color = colors.liveTvAccent)
-        Text("${state.stage}  •  ${state.completed} of 5 steps complete", color = colors.textSecondary)
+        Text(if (state.dueOnly) state.stage else "${state.stage}  •  ${state.completed} of 5 steps complete", color = colors.textSecondary)
         if (state.counts.size == 3) {
             Text("Live TV  ${state.counts[0]}     Movies  ${state.counts[1]}     TV Shows  ${state.counts[2]}",
                 color = colors.textPrimary)
         }
         if (state.failed) {
-            Text(if (state.guideUnavailable) "Your catalogue is ready. Retry the guide or continue without updating it."
-                else "Check your connection and available storage. Saved content is still available.", color = colors.textSecondary)
+            Text(if (state.guideUnavailable) "Your catalogue is saved. Retry to finish updating the guide."
+                else "Check your connection and available storage, then retry.", color = colors.textSecondary)
             WatchioFocusableCard("Retry", focusRequester = first, onClick = retry)
-            if (state.guideUnavailable) WatchioFocusableCard("Continue", onClick = cached)
-            else if (state.cached) WatchioFocusableCard("Use cached content", onClick = cached)
-            WatchioFocusableCard("Downloads", onClick = downloads)
-            WatchioFocusableCard("Provider Management", onClick = providers)
             LaunchedEffect(Unit) { first.requestFocus() }
         }
     }
@@ -4460,9 +4590,9 @@ internal enum class SettingsGroup(val label: String, val summary: String, vararg
         "settings-provider-management", "settings-account-information", "settings-quick-login"),
     Playback("Playback", "Player and stream format", "settings-player-settings", "settings-stream-format"),
     Content("Content", "EPG, updates and sports", "settings-epg-settings", "settings-content-updates", "settings-football-data"),
-    Preferences("Preferences", "Input and appearance", "settings-input-mode", "settings-appearance"),
+    Preferences("Preferences", "Input, appearance, general and time", "settings-input-mode", "settings-appearance", "settings-general", "settings-time"),
     Parental("Parental Controls", "Restrict content and settings", "settings-parental-controls"),
-    System("System", "Backup and app updates", "settings-backup-restore", "settings-check-updates"),
+    System("System", "Backup, updates and integrations", "settings-backup-restore", "settings-check-updates", "settings-integrations"),
 }
 
 private data class SettingsCategory(
@@ -4531,7 +4661,7 @@ private fun appearanceFactory(container: AppContainer): ViewModelProvider.Factor
             AppearanceViewModel(container.settingsRepository) as T
     }
 
-private fun liveTvFactory(container: AppContainer, initialChannel: LiveTvChannel? = null): ViewModelProvider.Factory =
+private fun liveTvFactory(container: AppContainer, initialChannel: LiveTvChannel? = null, searchChannel: Array<String>? = null): ViewModelProvider.Factory =
     object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -4544,16 +4674,17 @@ private fun liveTvFactory(container: AppContainer, initialChannel: LiveTvChannel
                 playerManager = container.playerManager,
                 clock = SystemWatchioClock,
                 initialChannel = initialChannel,
+                searchChannel = searchChannel,
                 searchRepository = container.searchRepository,
                 catalogRefreshCoordinator = container.catalogRefreshCoordinator,
             ) as T
         }
     }
 
-private fun formatEpochToTime(epochMs: Long?): String? {
+private fun formatEpochToTime(epochMs: Long?, clockPattern: String): String? {
     if (epochMs == null || epochMs <= 0L) return null
     return try {
-        DateTimeFormatter.ofPattern("HH:mm")
+        DateTimeFormatter.ofPattern(clockPattern)
             .format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
     } catch (_: Exception) {
         null

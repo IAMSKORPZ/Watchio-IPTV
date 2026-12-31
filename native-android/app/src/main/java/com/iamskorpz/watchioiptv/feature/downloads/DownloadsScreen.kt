@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -185,12 +189,14 @@ private fun DownloadsLibrary(
         Modifier.fillMaxSize().background(watchioScreenBackgroundColor()).padding(horizontal = 18.dp, vertical = 14.dp).testTag("downloads-screen"),
     ) {
         WatchioPageHeader(title = "DOWNLOADS", onBack = onBack, testTagPrefix = "downloads")
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.testTag("downloads-categories")) {
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 340.dp).fillMaxWidth()
+                .background(colors.surfaceCard, RoundedCornerShape(16.dp)).padding(4.dp).testTag("downloads-categories")) {
             DownloadCategoryButton("Movies", state.selectedCategory == DownloadsCategory.Movies, colors.moviesAccent) { onCategory(DownloadsCategory.Movies) }
             DownloadCategoryButton("TV Shows", state.selectedCategory == DownloadsCategory.TvShows, colors.seriesAccent) { onCategory(DownloadsCategory.TvShows) }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         WatchioCard(
             modifier = Modifier.fillMaxSize().testTag("downloads-grid-panel"),
             surfaceRole = WatchioSurfaceRole.Panel,
@@ -254,30 +260,32 @@ private fun DownloadsLibrary(
 private fun DownloadsEmptyState(title: String, description: String, tag: String) {
     val colors = LocalWatchioColors.current
     Column(
-        Modifier.fillMaxSize().padding(24.dp).testTag(tag),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp).testTag(tag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        WatchioIcon(WatchioIconKind.Downloads, WatchioIconColors.ComingSoon, Modifier.size(56.dp))
-        Spacer(Modifier.height(14.dp))
-        Text(title, color = colors.textPrimary, style = LocalWatchioTypography.current.cardTitle, fontWeight = FontWeight.Bold)
+        WatchioIcon(WatchioIconKind.Downloads, colors.focusGlow, Modifier.size(36.dp))
+        Spacer(Modifier.height(8.dp))
+        Text(title, color = colors.textPrimary, style = LocalWatchioTypography.current.body,
+            fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(6.dp))
-        Text(description, color = colors.textSecondary, maxLines = 3)
+        Text(description, color = colors.textSecondary, modifier = Modifier.widthIn(max = 320.dp),
+            fontSize = 13.sp, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
-private fun DownloadCategoryButton(text: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+private fun androidx.compose.foundation.layout.RowScope.DownloadCategoryButton(text: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     WatchioCard(
         onClick = onClick,
-        modifier = Modifier.testTag("downloads-category-${text.lowercase().replace(' ', '-') }"),
+        modifier = Modifier.weight(1f).testTag("downloads-category-${text.lowercase().replace(' ', '-') }"),
         surfaceRole = WatchioSurfaceRole.Control,
         accent = accent,
         selected = selected,
-        minWidth = 124.dp,
-        minHeight = 44.dp,
+        minWidth = 0.dp,
+        minHeight = 48.dp,
     ) {
-        Box(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
             Text(text, color = LocalWatchioColors.current.textPrimary, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
         }
     }
@@ -299,11 +307,11 @@ private fun OfflinePosterCard(
         onClick = onClick,
         modifier = modifier.testTag(tag),
         surfaceRole = WatchioSurfaceRole.Card,
-        accent = WatchioIconColors.ComingSoon,
+        accent = colors.focusGlow,
         minWidth = 0.dp,
         minHeight = 0.dp,
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(4.dp)) {
             Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(colors.surfaceElevated)) {
                 LocalArtwork(posterPath, title, Modifier.fillMaxSize())
                 if (!completed) {

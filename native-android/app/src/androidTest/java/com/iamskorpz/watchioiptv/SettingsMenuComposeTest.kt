@@ -71,6 +71,17 @@ class SettingsMenuComposeTest {
         openGroup("system")
         scrollSettingsCard("settings-backup-restore")
         scrollSettingsCard("settings-check-updates")
+        scrollSettingsCard("settings-integrations")
+        composeRule.onNodeWithTag("settings-integrations").performClick()
+        for (service in listOf("google-drive", "trakt-tv", "opensubtitles")) {
+            val tag = "integration-$service"
+            scrollSettingsCard(tag)
+            composeRule.onNodeWithTag(tag).performClick()
+            composeRule.onNodeWithTag("integration-coming-soon").assertIsDisplayed()
+            composeRule.onNodeWithTag("integration-back").performClick()
+        }
+        composeRule.onNodeWithTag("settings-back-icon").performClick()
+        composeRule.onNodeWithTag("settings-integrations").assertIsDisplayed()
         assertTrue(composeRule.onAllNodes(hasText("My List")).fetchSemanticsNodes().isEmpty())
     }
 
@@ -132,6 +143,22 @@ class SettingsMenuComposeTest {
 
         openSettingsDestination("Player Settings", "PLAYER SETTINGS")
         openGroup("preferences")
+        scrollSettingsCard("settings-general")
+        composeRule.onNodeWithTag("settings-general").performClick()
+        composeRule.waitUntilAtLeastOneExists(hasText("GENERAL SETTINGS"), 5_000)
+        listOf("history-limit", "player-setting-auto-play-next-episode", "next-delay", "audio-language",
+            "subtitle-mode", "playlist-agent", "clear-artwork").forEach { tag ->
+            composeRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+        }
+        pressBack()
+        composeRule.waitUntilAtLeastOneExists(hasText("PREFERENCES"), 5_000)
+        scrollSettingsCard("settings-time")
+        composeRule.onNodeWithTag("settings-time").performClick()
+        composeRule.waitUntilAtLeastOneExists(hasText("TIME FORMAT"), 5_000)
+        composeRule.onNodeWithTag("time-12").performScrollTo().assertHasClickAction()
+        composeRule.onNodeWithTag("time-24").performScrollTo().assertHasClickAction()
+        pressBack()
+        composeRule.waitUntilAtLeastOneExists(hasText("PREFERENCES"), 5_000)
         scrollSettingsCard("settings-appearance")
         composeRule.onNodeWithTag("settings-appearance").performClick()
         composeRule.waitUntilAtLeastOneExists(hasTestTag("appearance-screen"), 5_000)

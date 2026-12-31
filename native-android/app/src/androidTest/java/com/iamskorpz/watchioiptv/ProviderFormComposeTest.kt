@@ -1,6 +1,9 @@
 package com.iamskorpz.watchioiptv
 
 import androidx.activity.compose.setContent
+import androidx.compose.ui.graphics.ImageBitmap
+import com.iamskorpz.watchioiptv.ui.components.HeaderBranding
+import com.iamskorpz.watchioiptv.ui.components.LocalHeaderBranding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
@@ -46,6 +49,26 @@ import org.junit.runner.RunWith
 class ProviderFormComposeTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun loginUsesHomeImageWhenAvailable() {
+        val logos = HeaderBranding(composeRule.activity.cacheDir, okhttp3.OkHttpClient())
+        composeRule.activity.setContent {
+            CompositionLocalProvider(LocalHeaderBranding provides logos) {
+                WatchioTheme {
+                    XtreamProviderScreen(
+                        state = XtreamProviderFormState(),
+                        onProviderName = {}, onUsername = {}, onPassword = {}, onConnect = {}, onQuickLogin = {}, onBack = {},
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("WATCHIO").assertIsDisplayed()
+        composeRule.runOnIdle { logos.home.image.value = ImageBitmap(300, 100) }
+        composeRule.onNodeWithTag("home-brand-image").assertIsDisplayed()
+        composeRule.onNodeWithText("WATCHIO").assertDoesNotExist()
+        composeRule.onNodeWithText("Add Your Provider").assertIsDisplayed()
+    }
 
     @Test
     fun loginDescendersFitWhenFocusedAndUnfocusedAtLargerFontScales() {

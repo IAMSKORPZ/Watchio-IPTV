@@ -7,12 +7,19 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
+import com.iamskorpz.watchioiptv.ui.components.LocalHeaderBranding
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.iamskorpz.watchioiptv.domain.repository.GeneralSettings
+import com.iamskorpz.watchioiptv.domain.repository.PlayerSettings
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.iamskorpz.watchioiptv.ui.WatchioNativeApp
+
+internal val LocalGeneral = androidx.compose.runtime.compositionLocalOf { GeneralSettings() }
 
 class MainActivity : ComponentActivity() {
     private var sportsRequest by mutableStateOf<String?>(null)
@@ -23,10 +30,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         applyImmersiveLandscape()
         sportsRequest = intent.getStringExtra("open_sports_fixture")
-        val container = (application as WatchioNativeApplication).container
+        val app = application as WatchioNativeApplication
         setContent {
-            WatchioNativeApp(container = container, openSportsRequest = sportsRequest, onSportsRequestConsumed = { sportsRequest = null })
+            val settings = app.container.settingsRepository.playerSettings.collectAsStateWithLifecycle(PlayerSettings())
+            CompositionLocalProvider(LocalHeaderBranding provides app.branding, LocalGeneral provides settings.value.general) {
+                WatchioNativeApp(container = app.container, openSportsRequest = sportsRequest, onSportsRequestConsumed = { sportsRequest = null })
+            }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!isChangingConfigurations) (application as WatchioNativeApplication).refreshBranding()
     }
 
     override fun onNewIntent(intent: Intent) {

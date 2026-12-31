@@ -50,12 +50,31 @@ internal class ManagedLogin(
     val channels: List<WatchioChannel>,
 )
 
+internal suspend fun WatchioEndpointManager.resolveCatalogueAccount(
+    providerId: ProviderId,
+    current: String,
+    authenticate: suspend (String) -> XtreamAuthInfo,
+): EndpointSelection<XtreamAuthInfo> = resolveAccount(providerId.value, current) { authenticate(it.url) }
+
 internal suspend fun WatchioEndpointManager.resolveManagedLogin(
     providerId: ProviderId,
     credentials: XtreamCredentials,
     now: () -> Long,
     apiFor: (String) -> XtreamApi,
-): EndpointSelection<ManagedLogin> = resolveAccount(providerId.value, null, configuredOrder = true) { endpoint ->
+): EndpointSelection<ManagedLogin> {
+    val result = resolveManagedStartup(providerId, credentials, now, null, apiFor)
+    return EndpointSelection(result.endpoint, checkNotNull(result.value.catalogue))
+}
+
+internal data class StartupAccount(val auth: XtreamAuthInfo, val catalogue: ManagedLogin?)
+
+internal suspend fun WatchioEndpointManager.resolveManagedStartup(
+    providerId: ProviderId,
+    credentials: XtreamCredentials,
+    now: () -> Long,
+    cachedEndpoint: String?,
+    apiFor: (String) -> XtreamApi,
+): EndpointSelection<StartupAccount> = resolveAccount(providerId.value, null, configuredOrder = true) { endpoint ->
     val api = apiFor(endpoint.url)
     val (username, password) = credentials
     try {
@@ -69,6 +88,7 @@ internal suspend fun WatchioEndpointManager.resolveManagedLogin(
             is AccountValidationResult.Retryable -> throw EndpointAttemptFailure.Unavailable(IllegalStateException(result.message))
             AccountValidationResult.Active -> Unit
         }
+        if (cachedEndpoint == endpoint.url) return@resolveAccount StartupAccount(auth, null)
         val categories = readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.liveCategories(username, password) }) { index, dto ->
             dto.toDomain(providerId, ContentType.Live, index)
         }
@@ -76,7 +96,7 @@ internal suspend fun WatchioEndpointManager.resolveManagedLogin(
             dto.toDomain(providerId, index)
         }
         if (channels.isEmpty()) throw EndpointAttemptFailure.Unavailable(IllegalStateException("No usable live channels."))
-        ManagedLogin(auth, categories, channels)
+        StartupAccount(auth, ManagedLogin(auth, categories, channels))
     } catch (_: kotlinx.serialization.SerializationException) {
         throw EndpointAttemptFailure.Unavailable(IllegalStateException("Invalid catalogue response."))
     } catch (failure: HttpException) {
@@ -206,11 +226,18 @@ class XtreamRepository(
     private class StartupLive(val provider: ProviderEntity, val login: ManagedLogin)
     private val startupLive = java.util.concurrent.atomic.AtomicReference<StartupLive?>()
 
-    suspend fun validateStartupAccount(providerId: ProviderId): AccountValidationResult = validateAccount(providerId, true)
+    suspend fun validateStartupAccount(
+        providerId: ProviderId,
+        hasCurrentCatalogue: suspend (ProviderId, Long) -> Boolean = { _, _ -> false },
+    ): AccountValidationResult = validateAccount(providerId, true, hasCurrentCatalogue)
 
     suspend fun validateAccount(providerId: ProviderId): AccountValidationResult = validateAccount(providerId, false)
 
-    private suspend fun validateAccount(providerId: ProviderId, startup: Boolean): AccountValidationResult = withContext(Dispatchers.IO) {
+    private suspend fun validateAccount(
+        providerId: ProviderId,
+        startup: Boolean,
+        hasCurrentCatalogue: suspend (ProviderId, Long) -> Boolean = { _, _ -> false },
+    ): AccountValidationResult = withContext(Dispatchers.IO) {
         if (startup) startupLive.set(null)
         val provider = database.providerDao().findById(providerId.value)
             ?: return@withContext AccountValidationResult.Blocked("Sign in to continue.")
@@ -226,7 +253,10 @@ class XtreamRepository(
             val auth = if (provider.id.startsWith(MANAGED_PROVIDER_PREFIX)) {
                 val manager = endpointManager
                     ?: return@withContext AccountValidationResult.Retryable("Watchio could not reach the service configuration. Please retry.")
-                val prepared = if (startup) manager.resolveManagedLogin(providerId, credentials, clock::nowEpochMs, ::api) else null
+                val prepared = if (startup) {
+                    val cached = provider.serverUrl?.takeIf { hasCurrentCatalogue(providerId, provider.createdAtEpochMs) }
+                    manager.resolveManagedStartup(providerId, credentials, clock::nowEpochMs, cached, ::api)
+                } else null
                 val selected = prepared?.let { EndpointSelection(it.endpoint, it.value.auth) }
                     ?: manager.resolveAccount(provider.id, provider.serverUrl) { endpoint ->
                         validateStartupEndpoint(endpoint.url, credentials.username, credentials.password)
@@ -236,8 +266,8 @@ class XtreamRepository(
                         database.providerDao().upsert(it)
                     }
                 }
-                if (prepared != null) {
-                    val handoff = StartupLive(current, prepared.value)
+                if (prepared?.value?.catalogue != null) {
+                    val handoff = StartupLive(current, prepared.value.catalogue)
                     startupLive.set(handoff)
                     backgroundScope.launch {
                         kotlinx.coroutines.delay(30_000)
@@ -323,6 +353,13 @@ class XtreamRepository(
         val prepared = if (contentType == ContentType.Live) {
             startupLive.getAndSet(null)?.takeIf { it.provider == provider }?.login
         } else null
+        val movieStart = System.nanoTime()
+        fun movieStage(stage: String) {
+            com.iamskorpz.watchioiptv.core.logging.WatchioLogger.debug(
+                "WatchioPrep", "Movies stage=$stage elapsedMs=${(System.nanoTime() - movieStart) / 1_000_000}",
+            )
+        }
+        if (contentType == ContentType.Movie) movieStage("authentication")
         val resolved = prepared?.let { requireNotNull(provider.serverUrl) to it.auth }
             ?: resolveProviderEndpoint(provider.toDomain(), credentials)
         val serverUrl = resolved.first
@@ -371,13 +408,25 @@ class XtreamRepository(
                 )
             }
             ContentType.Movie -> {
-                val categories = readXtreamCatalogue(XtreamCategoryDto.serializer(), { api.vodCategories(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, ContentType.Movie, index) }
-                val movies = readXtreamCatalogue(XtreamVodStreamDto.serializer(), { api.vodStreams(credentials.username, credentials.password) }) { index, dto -> dto.toDomain(providerId, index) }
+                movieStage("categories")
+                val categories = readXtreamCatalogue(XtreamCategoryDto.serializer(),
+                    { api.vodCategories(credentials.username, credentials.password) },
+                    timing = { movieStage("categories $it") },
+                ) { index, dto -> dto.toDomain(providerId, ContentType.Movie, index) }
+                movieStage("streams")
+                val movies = readXtreamCatalogue(
+                    XtreamVodStreamDto.serializer(),
+                    { api.vodStreams(credentials.username, credentials.password) },
+                    retryInterruptedBody = true,
+                    timing = { movieStage("streams $it") },
+                ) { index, dto -> dto.toDomain(providerId, index) }
+                movieStage("database-check")
                 val existingCount = database.vodDao().countByProvider(providerId.value)
                 if (movies.isEmpty() && existingCount > 0) {
                     throw EmptyCatalogResponseException("Provider returned an empty Movies catalogue while cached content exists.")
                 }
                 var changed = false
+                movieStage("database-write")
                 publishSection(providerId, ContentType.Movie) {
                     val current = requireCatalogueProvider(providerId, serverUrl)
                     val catChanged = database.categoryDao().replaceCategoriesWithDiff(
@@ -395,9 +444,12 @@ class XtreamRepository(
                     )
                     moviesChanged
                 }
+                movieStage("database-committed")
                 if (changed) onMoviesUpdated?.invoke(providerId)
+                movieStage("checkpoint")
                 preserveBaselineForOtherSections(providerId, ContentType.Movie, baselineRefreshAt)
                 settingsRepository.setSectionRefreshEpochMs(providerId, ContentType.Movie, now)
+                movieStage("checkpoint-saved")
                 return XtreamImportState.Success(
                     providerId = providerId,
                     liveCount = 0,
@@ -709,7 +761,9 @@ class XtreamRepository(
         if (!provider.id.value.startsWith(MANAGED_PROVIDER_PREFIX)) return current to null
         val manager = endpointManager
             ?: throw IllegalStateException("Watchio couldn't reach the service configuration. Please try again.")
-        val selected = manager.resolve(current) { endpoint -> authenticateEndpoint(endpoint.url, credentials.username, credentials.password) }
+        val selected = manager.resolveCatalogueAccount(provider.id, current) { url ->
+            authenticateEndpoint(url, credentials.username, credentials.password)
+        }
         if (selected.endpoint.url != current) {
             runInTransaction {
                 val currentRow = requireCatalogueProvider(provider.id, current)

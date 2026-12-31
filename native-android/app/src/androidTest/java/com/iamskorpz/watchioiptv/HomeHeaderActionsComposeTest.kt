@@ -3,11 +3,19 @@ package com.iamskorpz.watchioiptv
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.ImageBitmap
+import com.iamskorpz.watchioiptv.ui.components.HeaderBranding
+import com.iamskorpz.watchioiptv.ui.components.LocalHeaderBranding
+import com.iamskorpz.watchioiptv.ui.components.WatchioPageHeader
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -26,6 +34,38 @@ import org.junit.Test
 class HomeHeaderActionsComposeTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun cachedBrandingReplacesFallbackWithoutMovingHeaderActions() {
+        val logos = HeaderBranding(composeRule.activity.cacheDir, okhttp3.OkHttpClient())
+        composeRule.setContent {
+            CompositionLocalProvider(LocalHeaderBranding provides logos) {
+                WatchioTheme {
+                    Column {
+                        HomeTopBar(
+                            now = LocalDateTime.of(2026, 8, 30, 12, 0),
+                            onSearch = {}, onSports = {}, onAnnouncements = {}, onSettings = {},
+                        )
+                        WatchioPageHeader(title = "MOVIES", onBack = {}, testTagPrefix = "movies")
+                    }
+                }
+            }
+        }
+        composeRule.onNodeWithTag("home-brand-image").assertDoesNotExist()
+        val search = composeRule.onNodeWithTag("home-search")
+        val before = search.getUnclippedBoundsInRoot()
+        composeRule.runOnIdle {
+            logos.home.image.value = ImageBitmap(300, 100)
+        }
+        composeRule.onNodeWithTag("home-brand-image").assertIsDisplayed()
+        composeRule.onNodeWithTag("movies-title").assertIsDisplayed()
+        if (composeRule.activity.resources.configuration.screenWidthDp >= 700) {
+            composeRule.onNodeWithTag("header-brand-image").assertIsDisplayed()
+                .assertWidthIsEqualTo(if (composeRule.activity.resources.configuration.screenWidthDp <= 980) 108.dp else 144.dp)
+                .assertHeightIsEqualTo(48.dp)
+        }
+        assertTrue(search.getUnclippedBoundsInRoot() == before)
+    }
 
     @Test
     fun tvHeaderActionsAreIconOnlyAccessibleFocusableEvenAndInteractive() {

@@ -16,6 +16,7 @@ import com.iamskorpz.watchioiptv.data.epg.EpgRefreshInterval
 import com.iamskorpz.watchioiptv.domain.repository.ControlAutoHideDelay
 import com.iamskorpz.watchioiptv.domain.repository.LiveTvBrowsingState
 import com.iamskorpz.watchioiptv.domain.repository.PlayerSettings
+import com.iamskorpz.watchioiptv.domain.repository.GeneralSettings
 import com.iamskorpz.watchioiptv.domain.repository.SettingsRepository
 import com.iamskorpz.watchioiptv.domain.repository.VideoScalingMode
 import com.iamskorpz.watchioiptv.domain.repository.XtreamAccountMetadata
@@ -115,8 +116,37 @@ class WatchioSettingsRepository(
         preferences[ResumePlaybackEnabled] ?: true
     }
 
+    private fun general(p: Preferences) = GeneralSettings(
+        twelveHour = p[general_twelveHour] ?: false,
+        channelGuide = p[general_channelGuide] ?: false,
+        fullGuide = p[general_fullGuide] ?: true,
+        nextDelay = p[general_nextDelay]?.coerceIn(1, 60) ?: 10,
+        historyLimit = p[general_historyLimit]?.coerceIn(0, 500) ?: 0,
+        playlistAgent = p[general_playlistAgent]?.takeIf { GeneralSettings.validAgent(it) } ?: "",
+        language = p[general_language] ?: "",
+        subtitles = p[general_subtitles] ?: "auto",
+        autoClean = p[general_autoClean] ?: false,
+    )
+
+    suspend fun updateGeneral(change: (GeneralSettings) -> GeneralSettings) {
+        dataStore.edit { p ->
+            val next = change(general(p))
+            require(GeneralSettings.validAgent(next.playlistAgent))
+            p[general_twelveHour] = next.twelveHour
+            p[general_channelGuide] = next.channelGuide
+            p[general_fullGuide] = next.fullGuide
+            p[general_nextDelay] = next.nextDelay
+            p[general_historyLimit] = next.historyLimit
+            p[general_playlistAgent] = next.playlistAgent
+            p[general_language] = next.language
+            p[general_subtitles] = next.subtitles
+            p[general_autoClean] = next.autoClean
+        }
+    }
+
     override val playerSettings: Flow<PlayerSettings> = dataStore.data.map { preferences ->
         PlayerSettings(
+            general = general(preferences),
             autoResume = preferences[PlayerAutoResume] ?: true,
             autoPlayNextEpisode = preferences[PlayerAutoPlayNextEpisode] ?: true,
             autoPlayLiveChannel = preferences[PlayerAutoPlayLiveChannel] ?: false,
@@ -378,6 +408,15 @@ class WatchioSettingsRepository(
         val ResumePlaybackEnabled = booleanPreferencesKey("resume_playback_enabled")
         val PlayerAutoResume = booleanPreferencesKey("player_auto_resume")
         val PlayerAutoPlayNextEpisode = booleanPreferencesKey("player_auto_play_next_episode")
+        val general_twelveHour = booleanPreferencesKey("general_twelveHour")
+        val general_channelGuide = booleanPreferencesKey("general_channelGuide")
+        val general_fullGuide = booleanPreferencesKey("general_fullGuide")
+        val general_nextDelay = intPreferencesKey("general_nextDelay")
+        val general_historyLimit = intPreferencesKey("general_historyLimit")
+        val general_playlistAgent = stringPreferencesKey("general_playlistAgent")
+        val general_language = stringPreferencesKey("general_language")
+        val general_subtitles = stringPreferencesKey("general_subtitles")
+        val general_autoClean = booleanPreferencesKey("general_autoClean")
         val PlayerAutoPlayLiveChannel = booleanPreferencesKey("player_auto_play_live_channel")
         val PlayerRememberLastLiveChannel = booleanPreferencesKey("player_remember_last_live_channel")
         val PlayerShowControls = booleanPreferencesKey("player_show_controls")

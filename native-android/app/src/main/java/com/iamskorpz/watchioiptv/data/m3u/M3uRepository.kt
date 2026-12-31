@@ -133,13 +133,16 @@ class M3uRepository(
             _state.value = M3uImportState.Importing(M3uImportStage.OpeningPlaylist)
         }
         recoverStaging()
+        val effectiveAgent = userAgent?.trim()?.takeIf { it.isNotEmpty() }
+            ?: settingsRepository.playerSettings.first().general.playlistAgent.ifBlank { null }
         val receipt = receipts.remove(providerId)?.takeIf {
             !createProvider && replaceTypes == CatalogRefreshCoordinator.ALL_SECTIONS &&
+                effectiveAgent == null &&
                 it.url == playlistUrl && searchGeneration?.isCurrent(it.revision) == true
         }
         for (validator in listOfNotNull(receipt) + listOf(null)) {
             val result = downloadPlaylist(
-                providerId, displayName, playlistUrl, userAgent, createProvider, replaceTypes, validator,
+                providerId, displayName, playlistUrl, effectiveAgent, createProvider, replaceTypes, validator,
             )
             if (result != null) return@withLock result
         }

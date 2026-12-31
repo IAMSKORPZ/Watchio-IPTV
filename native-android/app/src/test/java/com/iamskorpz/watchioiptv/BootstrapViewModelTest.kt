@@ -254,6 +254,23 @@ class BootstrapViewModelTest {
     }
 
     @Test
+    fun newBootstrapAfterExitUsesSameSavedSelectionAndRevalidatesOnce() = runTest(dispatcher) {
+        val provider = xtreamProvider()
+        val providers = FakeProviderRepository(provider)
+        val settings = completedSettings(provider.id)
+        val validated = mutableListOf<ProviderId>()
+        repeat(2) {
+            val bootstrap = BootstrapViewModel(providers, settings, validateAccount = { id ->
+                validated.add(id)
+                AccountValidationResult.Active
+            })
+            advanceUntilIdle()
+            assertEquals(BootstrapDestination.Ready, bootstrap.destination.value)
+        }
+        assertEquals(listOf(provider.id, provider.id), validated)
+    }
+
+    @Test
     fun activeAccountReachesHomeAfterValidation() = runTest(dispatcher) {
         val provider = xtreamProvider()
         val viewModel = BootstrapViewModel(

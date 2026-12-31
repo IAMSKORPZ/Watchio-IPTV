@@ -6,6 +6,12 @@ import com.iamskorpz.watchioiptv.core.network.NetworkModule
 import com.iamskorpz.watchioiptv.core.security.XtreamCredentials
 import com.iamskorpz.watchioiptv.data.xtream.XtreamApi
 import com.iamskorpz.watchioiptv.data.xtream.resolveManagedLogin
+import com.iamskorpz.watchioiptv.data.xtream.resolveManagedStartup
+import com.iamskorpz.watchioiptv.data.xtream.resolveCatalogueAccount
+import com.iamskorpz.watchioiptv.domain.model.ProviderType
+import com.iamskorpz.watchioiptv.domain.model.WatchioProvider
+import com.iamskorpz.watchioiptv.feature.provider.ProviderAccountState
+import com.iamskorpz.watchioiptv.feature.provider.startupAccountState
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import com.iamskorpz.watchioiptv.data.xtream.ProviderAuthentication
@@ -26,6 +32,35 @@ import org.junit.Test
 import java.io.IOException
 
 class WatchioEndpointManagerTest {
+    @Test fun cachedStartupChecksAccountOnlyAndValidatesChangedEndpointBeforeSwitch() = runBlocking {
+        MockWebServer().use { server ->
+            val urls = listOf("one", "two").map { server.url("/$it").toString() }
+            val manager = WatchioEndpointManager(source(config(*urls.toTypedArray()), last = urls.last())) {}
+            val id = ProviderId("fixture")
+            val network = NetworkModule()
+            suspend fun start() = manager.resolveManagedStartup(id, XtreamCredentials("test", "test"), { 1000L }, urls.first()) {
+                network.retrofit("$it/").create(XtreamApi::class.java)
+            }
+            fun active() = server.enqueue(MockResponse().setBody("""{"user_info":{"auth":1,"status":"Active"}}"""))
+            active()
+            assertEquals(null, start().value.catalogue)
+            assertEquals(1, server.requestCount)
+            assertEquals(id.value, manager.health.value.validatedProvider)
+            assertEquals(ProviderAuthentication.Verified, manager.health.value.authentication)
+            server.enqueue(MockResponse().setBody("""{"user_info":{"auth":0}}"""))
+            expectFailure<EndpointAttemptFailure.Account> { start() }
+            assertEquals(2, server.requestCount)
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(503)) }
+            active()
+            server.enqueue(MockResponse().setBody("[]"))
+            server.enqueue(MockResponse().setBody("""[{"stream_id":1,"name":"Fixture"}]"""))
+            val switched = start()
+            assertEquals(urls.last(), switched.endpoint.url)
+            assertEquals(1, switched.value.catalogue?.channels?.size)
+            assertEquals(7, server.requestCount)
+        }
+    }
+
     @Test fun managedLoginChecksCatalogueInConfiguredOrder() = runBlocking {
         MockWebServer().use { server ->
             val urls = (1..3).map { server.url("/$it").toString() }
@@ -92,6 +127,37 @@ class WatchioEndpointManagerTest {
             assertEquals(listOf(1, 1, 2, 2, 3, 3), attempts)
             assertEquals(urls.last(), source.lastWorking())
         }
+    }
+
+    @Test fun cachedStartupAndCatalogueRefreshKeepOnlyAuthenticatedProviderVerified() = runBlocking {
+        val url = "https://one.test"
+        val manager = WatchioEndpointManager(source(config(url), last = url)) {}
+        val row = WatchioProvider(ProviderId("xtream-managed-one"), "One", ProviderType.Xtream, url, 1, 1, null, true)
+        fun status() = startupAccountState(row, row.id, manager.activeEndpoint.value?.url, manager.health.value)
+        manager.restoreActive(url)
+        assertEquals(ProviderAccountState.NotChecked, status())
+        val auth = com.iamskorpz.watchioiptv.data.xtream.XtreamAuthInfo(
+            true, "fixture", "Active", null, null, null, null, emptyList(), null, null, null,
+        )
+        manager.resolveAccount(row.id.value, null, configuredOrder = true) { auth }
+        assertEquals(ProviderAccountState.Verified, status())
+        var calls = 0
+        manager.resolveCatalogueAccount(row.id, url) { calls++; auth }
+        assertEquals(1, calls)
+        assertEquals(ProviderAccountState.Verified, status())
+        assertEquals(ProviderStreaming.NotChecked, manager.health.value.streaming)
+        manager.resolveCatalogueAccount(ProviderId("xtream-managed-two"), url) { auth }
+        assertEquals(ProviderAccountState.NotChecked, status())
+        manager.resolveCatalogueAccount(row.id, url) { auth }
+        expectFailure<IllegalStateException> {
+            manager.resolveCatalogueAccount(row.id, url) { throw EndpointAttemptFailure.Unavailable(IOException()) }
+        }
+        assertEquals(ProviderAccountState.NotChecked, status())
+        expectFailure<EndpointAttemptFailure.Account> {
+            manager.resolveCatalogueAccount(row.id, url) { throw EndpointAttemptFailure.Account("Rejected") }
+        }
+        assertEquals(ProviderAuthentication.Rejected, manager.health.value.authentication)
+        assertEquals(ProviderAccountState.NotChecked, status())
     }
 
     @Test fun productionEndpointsNormalizeInPriorityOrder() {

@@ -11,7 +11,7 @@ class SettingsGroupTest {
             groups.map { it.label })
         val expected = listOf("provider-management", "account-information", "quick-login",
             "player-settings", "stream-format", "epg-settings", "content-updates", "football-data",
-            "input-mode", "appearance", "parental-controls", "backup-restore", "check-updates")
+            "input-mode", "appearance", "general", "time", "parental-controls", "backup-restore", "check-updates", "integrations")
         assertEquals(expected.map { "settings-$it" }, groups.flatMap { it.tags.toList() })
     }
 

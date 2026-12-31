@@ -74,6 +74,7 @@ class LiveTvViewModel(
     private val initialChannel: LiveTvChannel? = null,
     private val searchRepository: SearchRepository? = null,
     private val catalogRefreshCoordinator: CatalogRefreshCoordinator? = null,
+    private var searchChannel: Array<String>? = null,
 ) : ViewModel() {
     private val mutableUi = MutableStateFlow(LiveTvUiState())
     private var playbackJob: Job? = null
@@ -169,7 +170,9 @@ class LiveTvViewModel(
             // 2. Name match (case-insensitive)
             // 3. Default first category (All Channels)
             val requestedChannel = initialChannel?.takeIf { it.providerId == providerId }
-            val targetCategory = requestedChannel?.let {
+            val searchId = searchChannel?.takeIf { it.first() == providerId.value }?.last()
+            val requestedId = requestedChannel?.id ?: searchId
+            val targetCategory = requestedId?.let {
                 categories.firstOrNull { category -> category.kind == LiveTvCategoryKind.All }
             } ?: savedState.categoryId?.let { id ->
                 categories.firstOrNull { it.id == id || it.sourceCategoryId == id }
@@ -184,7 +187,9 @@ class LiveTvViewModel(
             // 2. Name match (case-insensitive)
             // 3. Saved list index fallback
             // 4. Default first channel in category
-            val targetChannel = requestedChannel?.let { requested ->
+            val targetChannel = if (searchId != null && requestedChannel == null) {
+                channels.firstOrNull { it.providerId == providerId && it.id == searchId }
+            } else requestedChannel?.let { requested ->
                 channels.firstOrNull { it.providerId == requested.providerId && it.id == requested.id }
             } ?: savedState.channelId?.let { id ->
                 channels.firstOrNull { it.id == id }
@@ -210,7 +215,8 @@ class LiveTvViewModel(
                 initialScrollIndex = targetIndex,
 
             )
-            if (targetChannel != null && (requestedChannel != null ||
+            searchChannel = null
+            if (targetChannel != null && (requestedId != null ||
                     (settings.rememberLastLiveChannel && settings.autoPlayLiveChannel))) {
                 selectChannel(targetChannel)
             }

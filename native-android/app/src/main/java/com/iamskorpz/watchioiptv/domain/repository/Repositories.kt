@@ -37,6 +37,24 @@ enum class VideoScalingMode(val persisted: String, val label: String) {
     }
 }
 
+data class GeneralSettings(
+    val twelveHour: Boolean = false,
+    val channelGuide: Boolean = false,
+    val fullGuide: Boolean = true,
+    val nextDelay: Int = 10,
+    val historyLimit: Int = 0,
+    val playlistAgent: String = "",
+    val language: String = "",
+    val subtitles: String = "auto",
+    val autoClean: Boolean = false,
+) {
+    val clockPattern: String get() = if (twelveHour) "h:mm a" else "HH:mm"
+
+    companion object {
+        fun validAgent(value: String) = value.length <= 160 && value.all { it in ' '..'~' }
+    }
+}
+
 data class PlayerSettings(
     val autoResume: Boolean = true,
     val autoPlayNextEpisode: Boolean = true,
@@ -47,6 +65,7 @@ data class PlayerSettings(
     val autoRetryStreams: Boolean = true,
     val retryAttempts: Int = 2,
     val videoScalingMode: VideoScalingMode = VideoScalingMode.Default,
+    val general: GeneralSettings = GeneralSettings(),
 )
 
 data class XtreamAccountMetadata(

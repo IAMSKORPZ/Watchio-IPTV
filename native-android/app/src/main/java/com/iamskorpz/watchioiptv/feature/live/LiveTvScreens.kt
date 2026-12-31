@@ -4,6 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import com.iamskorpz.watchioiptv.ui.theme.LocalWatchioAppearance
+import com.iamskorpz.watchioiptv.ui.theme.WatchioBuiltInThemes
+import com.iamskorpz.watchioiptv.ui.theme.toComposeColor
+import com.iamskorpz.watchioiptv.ui.theme.newYearHomeTrim
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
@@ -265,6 +270,7 @@ fun LiveTvScreen(
                         restoreRow = restoreRow,
                         onRestored = { restoreRow = false },
                         channels = uiState.channels,
+                        programmes = uiState.channelProgrammes,
                         selectedChannel = uiState.selectedChannel,
                         initialScrollIndex = uiState.initialScrollIndex,
                         onChannel = { channel ->
@@ -564,6 +570,7 @@ private fun ChannelListPanel(
     restoreRow: Boolean,
     onRestored: () -> Unit,
     channels: List<LiveTvChannel>,
+    programmes: Map<String, LiveTvNowNext>,
     selectedChannel: LiveTvChannel?,
     initialScrollIndex: Int,
     onChannel: (LiveTvChannel) -> Unit,
@@ -602,6 +609,7 @@ private fun ChannelListPanel(
                 }
                 ChannelRow(
                     channel = channel,
+                    guide = programmes[channel.id],
                     channelNumber = (index + 1).toString(),
                     selected = channel.id == selectedChannel?.id,
                     onChannel = onChannel,
@@ -632,6 +640,15 @@ private fun RightLivePanel(
             .coerceAtLeast(112.dp)
             .coerceAtMost(maxHeight * 0.56f)
         val panelGap = if (compact) 8.dp else 12.dp
+        val appearance = LocalWatchioAppearance.current
+        val radius = appearance.surfaces.cornerRadiusDp.dp
+        val shape = RoundedCornerShape(radius)
+        val frame = Modifier.clip(shape).then(
+            if (appearance.id == WatchioBuiltInThemes.NewYearsEve.id)
+                Modifier.newYearHomeTrim(true, radius, sparkles = false)
+            else Modifier.border(appearance.surfaces.outlineWidthDp.dp.coerceAtLeast(1.dp),
+                appearance.surfaces.outlineColor.toComposeColor(), shape)
+        )
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(panelGap)) {
             if (compact) {
                 Row(
@@ -641,7 +658,7 @@ private fun RightLivePanel(
                     WatchioPlayerSurface(
                         playerManager = playerManager,
                         playerState = playerState,
-                        modifier = Modifier.weight(0.68f).fillMaxHeight().testTag("live-preview"),
+                        modifier = Modifier.weight(0.68f).fillMaxHeight().then(frame).testTag("live-preview"),
                         onClick = if (uiState.selectedChannel == null) ({}) else onFullscreen,
                         useFitScaling = true,
                     )
@@ -666,7 +683,7 @@ private fun RightLivePanel(
                 WatchioPlayerSurface(
                     playerManager = playerManager,
                     playerState = playerState,
-                    modifier = Modifier.weight(1.35f).aspectRatio(16f / 9f).testTag("live-preview"),
+                    modifier = Modifier.weight(1.35f).aspectRatio(16f / 9f).then(frame).testTag("live-preview"),
                     onClick = onFullscreen,
                     useFitScaling = true,
                 )
@@ -737,6 +754,34 @@ private fun ChannelInfoCard(
 private fun EpgPanel(uiState: LiveTvUiState, compact: Boolean, onRefreshEpg: () -> Unit, modifier: Modifier) {
     val colors = LocalWatchioColors.current
     WatchioCard(browseLayer = BrowseLayer.OuterPanel, modifier = modifier, surfaceRole = WatchioSurfaceRole.Panel, accent = colors.seriesAccent, minWidth = 0.dp, minHeight = 0.dp) {
+        val guide = uiState.nowNext
+        if (guide.currentTitle != null && (uiState.browsedChannel ?: uiState.selectedChannel) != null) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val size = ((maxHeight.value - 16f) / 5f).coerceIn(10f, 16f)
+                Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.SpaceEvenly) {
+                    Text("CURRENT PROGRAMME", fontSize = size.sp, lineHeight = (size * 1.2f).sp,
+                        color = colors.textPrimary, fontWeight = FontWeight.Bold, maxLines = 1)
+                    @Composable fun slot(label: String, time: String, title: String) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(label, color = if (label == "NOW") colors.liveTvAccent else colors.textSecondary,
+                                fontSize = size.sp, lineHeight = (size * 1.2f).sp, maxLines = 1, fontWeight = FontWeight.Bold)
+                            if (time.isNotBlank()) Text(time, color = colors.textSecondary,
+                                fontSize = size.sp, lineHeight = (size * 1.2f).sp, maxLines = 1)
+                            Text(title, color = colors.textPrimary, fontSize = size.sp, lineHeight = (size * 1.2f).sp,
+                                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    val range = programmeTimeRange(guide.currentStartEpochMs, guide.currentEndEpochMs)
+                    slot("NOW", range, guide.currentTitle)
+                    if (range.isNotBlank()) LinearProgressIndicator(progress = { guide.progress }, color = colors.liveTvAccent,
+                        modifier = Modifier.fillMaxWidth().height(3.dp))
+                    guide.nextTitle?.let { slot("NEXT", formatStartTime(guide.nextStartEpochMs), it) }
+                    guide.laterTitle?.let { slot("LATER", formatStartTime(guide.laterStartEpochMs), it) }
+                }
+            }
+            return@WatchioCard
+        }
         Column(Modifier.fillMaxSize().padding(if (compact) 12.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)) {
             val channel = uiState.browsedChannel ?: uiState.selectedChannel
             Text("CURRENT PROGRAMME", color = colors.textPrimary, fontWeight = FontWeight.Bold)
@@ -759,26 +804,6 @@ private fun EpgPanel(uiState: LiveTvUiState, compact: Boolean, onRefreshEpg: () 
                         variant = WatchioButtonVariant.Secondary,
                         modifier = Modifier.testTag("live-refresh-epg"),
                     )
-                }
-            } else {
-                Text("NOW", color = colors.liveTvAccent, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(uiState.nowNext.currentTitle, color = colors.textPrimary, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val range = programmeTimeRange(uiState.nowNext.currentStartEpochMs, uiState.nowNext.currentEndEpochMs)
-                if (range.isNotBlank()) Text(range, color = colors.textSecondary)
-                if (range.isNotBlank()) LinearProgressIndicator(progress = { uiState.nowNext.progress }, color = colors.liveTvAccent, modifier = Modifier.fillMaxWidth().height(5.dp))
-                uiState.nowNext.nextTitle?.let {
-                    Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
-                    Text("NEXT", color = colors.textMuted, fontWeight = FontWeight.Bold, maxLines = 1)
-                    val nextTime = formatStartTime(uiState.nowNext.nextStartEpochMs)
-                    val nextLabel = if (nextTime.isNotBlank()) "$nextTime • $it" else it
-                    Text(nextLabel, color = colors.textSecondary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                uiState.nowNext.laterTitle?.let {
-                    Spacer(Modifier.height(if (compact) 3.dp else 4.dp))
-                    Text("LATER", color = colors.textMuted, fontWeight = FontWeight.Bold, maxLines = 1)
-                    val laterTime = formatStartTime(uiState.nowNext.laterStartEpochMs)
-                    val laterLabel = if (laterTime.isNotBlank()) "$laterTime • $it" else it
-                    Text(laterLabel, color = colors.textSecondary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -921,6 +946,7 @@ fun FullscreenPlayerScreen(
 @Composable
 private fun ChannelRow(
     channel: LiveTvChannel,
+    guide: LiveTvNowNext?,
     channelNumber: String,
     selected: Boolean,
     onChannel: (LiveTvChannel) -> Unit,
@@ -970,14 +996,18 @@ private fun ChannelRow(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
-                    Text(
-                        text = channel.name,
-                        color = colors.textPrimary,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                    Column(Modifier.weight(1f, fill = false)) {
+                        val settings = com.iamskorpz.watchioiptv.LocalGeneral.current
+                        val current = guide?.currentTitle?.takeIf { settings.channelGuide }
+                        Text(channel.name, color = colors.textPrimary,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = if (current == null) 2 else 1, overflow = TextOverflow.Ellipsis)
+                        if (current != null) {
+                            val next = guide.nextTitle?.takeIf { settings.fullGuide }
+                            Text(if (next == null) current else "$current · Next: $next",
+                                color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                     if (channel.isFavorite) {
                         Text("★", color = colors.liveTvAccent, fontSize = 11.sp)
                     }
@@ -1016,14 +1046,16 @@ private fun categoryTag(category: LiveTvCategory): String = when (category.id) {
     else -> "live-category-${category.id}"
 }
 
+@Composable
 private fun programmeTimeRange(startEpochMs: Long?, endEpochMs: Long?): String {
     if (startEpochMs == null || endEpochMs == null) return ""
-    val formatter = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+    val formatter = DateTimeFormatter.ofPattern(com.iamskorpz.watchioiptv.LocalGeneral.current.clockPattern).withZone(ZoneId.systemDefault())
     return "${formatter.format(Instant.ofEpochMilli(startEpochMs))} - ${formatter.format(Instant.ofEpochMilli(endEpochMs))}"
 }
 
+@Composable
 private fun formatStartTime(startEpochMs: Long?): String {
     if (startEpochMs == null) return ""
-    val formatter = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+    val formatter = DateTimeFormatter.ofPattern(com.iamskorpz.watchioiptv.LocalGeneral.current.clockPattern).withZone(ZoneId.systemDefault())
     return formatter.format(Instant.ofEpochMilli(startEpochMs))
 }

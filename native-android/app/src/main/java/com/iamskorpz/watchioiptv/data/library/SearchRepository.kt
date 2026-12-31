@@ -33,6 +33,15 @@ data class SearchPhaseResult(
     val catalogueRevision: Long? = null,
 )
 
+private val ukRegion = Regex("""(?i)(?<![\p{L}\p{N}])(?:UK|U\.K\.|GB|GBR|United Kingdom|Great Britain|🇬🇧)(?![\p{L}\p{N}])""")
+
+internal fun ukFirst(rows: List<WatchioSearchResult>, categories: Set<String>): List<WatchioSearchResult> {
+    val (uk, other) = rows.partition {
+        it.subtitle in categories || ukRegion.containsMatchIn(it.title) || ukRegion.containsMatchIn(it.subtitle.orEmpty())
+    }
+    return uk + other
+}
+
 private data class IndexedSearchResult(
     val result: WatchioSearchResult,
     val title: PreparedSearchText,
@@ -69,6 +78,16 @@ class SearchRepository(
     fun isCatalogueCurrent(revision: Long) = generation.isCurrent(revision)
     suspend fun awaitCatalogueRevision() = generation.idleRevision()
     private val snapshotMutex = Mutex()
+    @Volatile private var regions: Triple<ProviderId, Long, Set<String>>? = null
+
+    private suspend fun liveOrder(id: ProviderId, revision: Long, rows: List<WatchioSearchResult>): List<WatchioSearchResult> {
+        if (rows.size < 2) return rows
+        val ids = regions?.takeIf { it.first == id && it.second == revision }?.third
+            ?: database.categoryDao().getByType(id.value, ContentType.Live.persisted)
+                .filter { ukRegion.containsMatchIn(it.name) }.map { it.categoryId }.toSet()
+                .also { regions = Triple(id, revision, it) }
+        return ukFirst(rows, ids)
+    }
 
     val activeProviderId: Flow<ProviderId?> = settingsRepository.selectedProviderId
     suspend fun selectedProviderId(): ProviderId? = settingsRepository.selectedProviderId.first()
@@ -186,7 +205,7 @@ class SearchRepository(
         val rankingNs = measureNanoTime {
             val ranked = rank(candidates, normalized, includeFuzzy, fuzzyOnly)
             results = SearchResults(
-                live = ranked.filter { it.result.contentType == ContentType.Live }.take(limitPerType).map(::displayResult),
+                live = liveOrder(providerId, revision, ranked.filter { it.result.contentType == ContentType.Live }.map(::displayResult)).take(limitPerType),
                 movies = ranked.filter { it.result.contentType == ContentType.Movie }.take(limitPerType).map(::displayResult),
                 series = ranked.filter { it.result.contentType == ContentType.Series }.take(limitPerType).map(::displayResult),
             )
@@ -225,7 +244,7 @@ class SearchRepository(
         logPerformance("fuzzy", scope, fuzzy)
         fuzzy.copy(
             results = SearchResults(
-                live = (strong.results.live + fuzzy.results.live).distinctBy(WatchioSearchResult::contentId).take(limitPerType),
+                live = liveOrder(providerId, revision, (strong.results.live + fuzzy.results.live).distinctBy(WatchioSearchResult::contentId)).take(limitPerType),
                 movies = (strong.results.movies + fuzzy.results.movies).distinctBy(WatchioSearchResult::contentId).take(limitPerType),
                 series = (strong.results.series + fuzzy.results.series).distinctBy(WatchioSearchResult::contentId).take(limitPerType),
             ),
@@ -430,7 +449,7 @@ class SearchRepository(
             }
             if (!generation.isCurrent(revision)) throw CatalogueChanged()
             val results = SearchResults(
-                live = grouped[ContentType.Live].orEmpty(),
+                live = liveOrder(providerId, revision, grouped[ContentType.Live].orEmpty()),
                 movies = grouped[ContentType.Movie].orEmpty(),
                 series = grouped[ContentType.Series].orEmpty(),
             )

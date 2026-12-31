@@ -103,7 +103,9 @@ fun EpgCategoriesScreen(
             title = "EPG CATEGORIES",
             onBack = onBack,
             testTagPrefix = "epg-categories",
-            leadingIcon = { GuideIcon(Modifier.size(34.dp)) },
+            leadingIcon = {
+                GuideIcon(Modifier.size(34.dp))
+            },
         )
         BoxWithConstraints(Modifier.fillMaxSize().padding(top = spacing.sm)) {
             when {

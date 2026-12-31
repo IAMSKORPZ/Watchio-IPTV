@@ -7,6 +7,7 @@ import com.iamskorpz.watchioiptv.data.library.SearchResults
 import com.iamskorpz.watchioiptv.data.library.WatchioSearchResult
 import com.iamskorpz.watchioiptv.domain.model.ContentType
 import com.iamskorpz.watchioiptv.feature.library.contentRoute
+import com.iamskorpz.watchioiptv.feature.library.searchRoute
 import com.iamskorpz.watchioiptv.ui.components.isTvSearchActivationKey
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -24,6 +25,15 @@ class SearchArchitectureUnitTest {
         assertTrue(isTvSearchActivationKey(Key.NumPadEnter, KeyEventType.KeyUp))
         assertFalse(isTvSearchActivationKey(Key.Enter, KeyEventType.KeyDown))
         assertFalse(isTvSearchActivationKey(Key.DirectionDown, KeyEventType.KeyUp))
+    }
+
+    @Test
+    fun homeWatchRoutesToRegisteredLiveDestinationWithChannel() {
+        val selected = mutableListOf<String>()
+        assertEquals("live", searchRoute(ContentType.Live, "250321") { selected.add(it) })
+        assertEquals("movies/42", searchRoute(ContentType.Movie, "42") { selected.add(it) })
+        assertEquals("series/43", searchRoute(ContentType.Series, "43") { selected.add(it) })
+        assertEquals(listOf("250321"), selected)
     }
 
     @Test

@@ -11,6 +11,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SearchRelevanceTest {
+    @Test fun ukLiveMatchesFirstWithoutDroppingOrReorderingOtherRegions() {
+        fun channel(id: String, name: String, category: String) =
+            com.iamskorpz.watchioiptv.data.library.WatchioSearchResult(
+                com.iamskorpz.watchioiptv.core.model.ProviderId("fixture"),
+                com.iamskorpz.watchioiptv.domain.model.ContentType.Live, id, name, category, null)
+        val rows = listOf(channel("1", "IT Sky Cinema", "1"), channel("2", "Sky Cinema", "7"),
+            channel("3", "Ukraine Sky Cinema", "3"), channel("4", "UK | Sky Cinema", "4"))
+        org.junit.Assert.assertEquals(listOf("2", "4", "1", "3"),
+            com.iamskorpz.watchioiptv.data.library.ukFirst(rows, setOf("7")).map { it.contentId })
+    }
+
     @Test fun normalizationHandlesUnicodePunctuationApostrophesPrefixesQualityAndNumbers() {
         assertEquals("spider man", normalizeSearchQuery("Spider-Man"))
         assertEquals("schitts creek", normalizeSearchQuery("Schitt’s Creek"))

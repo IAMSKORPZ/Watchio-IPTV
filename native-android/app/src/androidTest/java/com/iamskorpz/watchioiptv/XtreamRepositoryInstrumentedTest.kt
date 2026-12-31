@@ -394,6 +394,8 @@ class XtreamRepositoryInstrumentedTest {
             val stages = mutableListOf<Preparation>()
             sync().prepare(id) { stages.add(it) }
             assertTrue(stages.map { it.stage }.toString(), stages.last().ready)
+            assertEquals(listOf("Live TV", "Movies", "TV Shows", "TV Guide", "Preparing search"),
+                stages.map { it.stage }.distinct().filterNot { it == "Finishing account import" || it == "Content ready" })
             assertEquals(5, stages.last().completed)
             assertEquals(listOf(1, if (upgrade) 2 else 1, 1), stages.last().counts)
             assertEquals(id, prefs.selectedProviderId.first())
@@ -416,7 +418,10 @@ class XtreamRepositoryInstrumentedTest {
                 prefs.setRefreshOnStart(true)
                 val before = movieRequests.get()
                 val cold = sync()
-                cold.prepare(id) { stages.add(it) }
+                val dueStages = mutableListOf<Preparation>()
+                cold.prepare(id) { stages.add(it); dueStages.add(it) }
+                assertTrue(dueStages.any { it.stage == "Movies" && it.dueOnly })
+                assertTrue(dueStages.none { it.stage in setOf("Live TV", "TV Shows", "TV Guide", "Preparing search") })
                 assertTrue(stages.last().ready)
                 assertEquals(before + 1, movieRequests.get())
                 assertTrue(!cold.needsStartupRefresh(id))

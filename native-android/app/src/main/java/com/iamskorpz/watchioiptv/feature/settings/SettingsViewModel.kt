@@ -104,6 +104,10 @@ class SettingsViewModel(
         viewModelScope.launch { settingsRepository.setAutoResume(enabled) }
     }
 
+    fun updateGeneral(change: (com.iamskorpz.watchioiptv.domain.repository.GeneralSettings) -> com.iamskorpz.watchioiptv.domain.repository.GeneralSettings) {
+        viewModelScope.launch { settingsRepository.updateGeneral(change) }
+    }
+
     fun setAutoPlayNextEpisode(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setAutoPlayNextEpisode(enabled) }
     }

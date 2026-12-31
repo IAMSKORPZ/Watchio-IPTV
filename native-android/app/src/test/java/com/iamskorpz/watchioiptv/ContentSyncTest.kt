@@ -3,6 +3,11 @@ package com.iamskorpz.watchioiptv
 import com.iamskorpz.watchioiptv.data.library.CatalogueChanged
 import com.iamskorpz.watchioiptv.data.library.SearchCatalogGeneration
 import com.iamskorpz.watchioiptv.data.refresh.needsImport
+import com.iamskorpz.watchioiptv.data.refresh.hasSavedCatalogue
+import com.iamskorpz.watchioiptv.data.refresh.observePreparationWait
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import com.iamskorpz.watchioiptv.data.refresh.nextRefresh
 import com.iamskorpz.watchioiptv.data.refresh.startupSections
 import com.iamskorpz.watchioiptv.data.refresh.guideAvailable
@@ -20,6 +25,50 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContentSyncTest {
+    @Test fun upgradeRequiresNewCheckpointsButCanOfferLastGoodRows() {
+        val counts = listOf(20, 0, 7)
+        val times = listOf(100L, null, 200L)
+        assertTrue(needsImport(times.first(), 300, false))
+        assertTrue(hasSavedCatalogue(44, counts, times))
+        assertFalse(hasSavedCatalogue(-1, counts, times))
+        assertFalse(hasSavedCatalogue(44, listOf(0, 0, 0), times))
+        assertFalse(hasSavedCatalogue(44, listOf(20, 5, 7), times))
+        assertFalse(hasSavedCatalogue(44, counts, listOf(0L, null, 200L)))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun stalledPreparationLogsWaitsWithoutCancellingOrRepeatingWork() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val waits = mutableListOf<Boolean>()
+        var calls = 0
+        val job = async {
+            observePreparationWait({ waits.add(it) }) { calls++; gate.await() }
+        }
+        advanceTimeBy(29_999)
+        assertTrue(waits.isEmpty())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf(false), waits)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(listOf(false, true), waits)
+        assertTrue(job.isActive)
+        gate.complete(Unit)
+        job.await()
+        assertEquals(1, calls)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun fastCompletionAndCancelledAttemptLeaveNoStaleTimers() = runTest {
+        val waits = mutableListOf<Boolean>()
+        val job = async { observePreparationWait({ waits.add(it) }) { CompletableDeferred<Unit>().await() } }
+        runCurrent()
+        job.cancelAndJoin()
+        observePreparationWait({ waits.add(it) }) { }
+        advanceTimeBy(100_000)
+        assertTrue(waits.isEmpty())
+    }
+
     @Test fun mixedGuideResultsRetryFailuresWithoutRefreshingSuccessfulProviders() {
         assertTrue(EpgRefreshSummary(1, 1).needsRetry())
         assertTrue(EpgRefreshSummary(0, 1).needsRetry())

@@ -149,11 +149,28 @@ class LivePlaybackNavigationComposeTest {
         composeRule.onNodeWithTag("home-without-previous-entry").assertIsDisplayed()
     }
 
+    @Test
+    fun successfulLoginCannotReturnToFormOrOnboardingAfterBootstrapWasPopped() {
+        composeRule.setContent { HomeRootHarness(start = "bootstrap") }
+        composeRule.onNodeWithTag("start-onboarding").performClick()
+        composeRule.onNodeWithTag("open-provider-form").performClick()
+        composeRule.onNodeWithTag("complete-provider-form").performClick()
+        composeRule.onNodeWithTag("home-without-previous-entry").assertIsDisplayed()
+        composeRule.onNodeWithTag("complete-provider-form").assertDoesNotExist()
+        composeRule.onNodeWithTag("open-provider-form").assertDoesNotExist()
+    }
+
     @Composable
-    private fun HomeRootHarness() {
+    private fun HomeRootHarness(start: String = "providers") {
         val navController = rememberNavController()
         val currentEntry by navController.currentBackStackEntryAsState()
-        NavHost(navController = navController, startDestination = "providers") {
+        NavHost(navController = navController, startDestination = start) {
+            composable("bootstrap") {
+                Button(
+                    onClick = { navController.navigate("providers") { popUpTo("bootstrap") { inclusive = true } } },
+                    modifier = Modifier.testTag("start-onboarding"),
+                ) { Text("Choose provider") }
+            }
             composable("providers") {
                 Button(
                     onClick = { navController.navigate("providers/add") },

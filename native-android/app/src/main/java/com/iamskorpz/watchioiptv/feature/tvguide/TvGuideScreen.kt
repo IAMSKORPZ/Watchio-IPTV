@@ -1311,8 +1311,9 @@ private fun statusText(state: TvGuideUiState): String = when {
     else -> "${state.epgChannelCount} EPG channels  ${state.epgProgrammeCount} programmes"
 }
 
+@Composable
 private fun formatTime(epochMs: Long, zone: ZoneId): String =
-    DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(epochMs).atZone(zone))
+    DateTimeFormatter.ofPattern(com.iamskorpz.watchioiptv.LocalGeneral.current.clockPattern).format(Instant.ofEpochMilli(epochMs).atZone(zone))
 
 private fun formatDate(epochMs: Long, zone: ZoneId): String =
     DateTimeFormatter.ofPattern("EEE d MMM").format(Instant.ofEpochMilli(epochMs).atZone(zone))

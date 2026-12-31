@@ -122,12 +122,12 @@ class Media3WatchioPlayerManager(
         )
         mutableState.value = WatchioPlayerState.Connecting(currentMetadata)
         failoverDiagnostics.trace("load generation=$loadGeneration source=${media.sourceType} targetMs=${media.startPositionMs}")
-        loadIntoPlayer(media, currentMetadata.loadGeneration)
+        loadIntoPlayer(media, currentMetadata.loadGeneration, newItem = true)
     }
 
-    private fun loadIntoPlayer(media: PlaybackMedia, generation: Long) {
+    private fun loadIntoPlayer(media: PlaybackMedia, generation: Long, newItem: Boolean = false) {
         try {
-            prepareMedia(media, generation)
+            prepareMedia(media, generation, newItem)
         } catch (error: RuntimeException) {
             if (error !is IllegalArgumentException && error !is IllegalStateException) throw error
             failoverDiagnostics.trace("prepare-failed generation=$generation type=${error.javaClass.simpleName}")
@@ -136,8 +136,21 @@ class Media3WatchioPlayerManager(
         }
     }
 
-    private fun prepareMedia(media: PlaybackMedia, generation: Long) {
+    private fun applyTrackDefaults(exoPlayer: ExoPlayer) {
+        val defaults = playerSettings.general
+        val language = defaults.language.ifBlank { null }
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setPreferredAudioLanguage(language)
+            .setPreferredTextLanguage(if (defaults.subtitles == "on") language else null)
+            .setSelectUndeterminedTextLanguage(defaults.subtitles == "on")
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, defaults.subtitles == "off")
+            .build()
+    }
+
+    private fun prepareMedia(media: PlaybackMedia, generation: Long, newItem: Boolean) {
         val exoPlayer = ensurePlayer()
+        if (newItem) applyTrackDefaults(exoPlayer)
         val dataSourceFactory = when (media.sourceType) {
             PlaybackSourceType.Remote -> DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)

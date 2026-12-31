@@ -102,19 +102,26 @@ fun WatchioPageHeader(
         ) {
             WatchioHeaderBackButton(onClick = onBack, testTag = "$testTagPrefix-back-icon")
             categoryToggle?.invoke()
-        if (leadingIcon != null) {
-                leadingIcon()
-            } else if (!isMobile) {
-                WatchioLogoMark(accentColor = accentColor, playColor = primaryColor)
-                if (!isMedium) {
-                    Text(
-                        "Watchio",
-                        color = primaryColor,
-                        style = type.cardTitle,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            if (leadingIcon != null || !isMobile) {
+                val logoWidth = when {
+                    isMobile -> (this@BoxWithConstraints.maxWidth * 0.16f).coerceAtMost(96.dp)
+                    isMedium -> 108.dp
+                    else -> 144.dp
+                }
+                HeaderLogo(home = false, modifier = Modifier.width(logoWidth).height(48.dp)) {
+                    if (leadingIcon != null) leadingIcon() else {
+                        WatchioLogoMark(accentColor = accentColor, playColor = primaryColor)
+                        if (!isMedium) {
+                            Text(
+                                "Watchio",
+                                color = primaryColor,
+                                style = type.cardTitle,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -141,7 +148,7 @@ fun WatchioPageHeader(
                 horizontalAlignment = Alignment.End,
             ) {
                 Text(
-                    now.format(DateTimeFormatter.ofPattern("HH:mm")),
+                    now.format(DateTimeFormatter.ofPattern(com.iamskorpz.watchioiptv.LocalGeneral.current.clockPattern)),
                     color = primaryColor,
                     style = if (isMobile) type.body else type.cardTitle,
                     fontWeight = FontWeight.Bold,

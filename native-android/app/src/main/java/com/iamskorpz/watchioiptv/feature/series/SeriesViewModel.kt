@@ -102,6 +102,7 @@ class SeriesViewModel(
     private var initialResumeStartMs = 0L
     private var cancelledForThisEpisode = false
     private var autoPlayNextEpisodeEnabled = true
+    private var nextDelaySeconds = 10
     private val isEpisodeTransitionInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
     private var lastSavedCompletedEpisodeId: String? = null
     private var lastProgressSaveEpochMs = 0L
@@ -192,6 +193,7 @@ class SeriesViewModel(
                 mutableDetails.value = mutableDetails.value.copy(autoResumeEnabled = settings.autoResume)
                 val prevAutoplay = autoPlayNextEpisodeEnabled
                 autoPlayNextEpisodeEnabled = settings.autoPlayNextEpisode
+                nextDelaySeconds = settings.general.nextDelay
                 if (!settings.autoPlayNextEpisode && prevAutoplay) {
                     if (mutableNextEpisodeState.value is NextEpisodeState.Countdown) {
                         countdownJob?.cancel()
@@ -725,7 +727,8 @@ class SeriesViewModel(
         }
         val seriesTitle = mutableDetails.value.details?.title ?: "TV Show"
 
-        if (remainingMs in 1..15_000L) {
+        val countdownWindow = (if (nextDelaySeconds == 10) 15 else nextDelaySeconds) * 1000L
+        if (remainingMs in 1..countdownWindow) {
             if (!autoPlayNextEpisodeEnabled) {
                 if (mutableNextEpisodeState.value !is NextEpisodeState.Ready) {
                     mutableNextEpisodeState.value = NextEpisodeState.Ready(
@@ -739,7 +742,7 @@ class SeriesViewModel(
             if (countdownJob?.isActive != true && mutableNextEpisodeState.value !is NextEpisodeState.Countdown) {
                 startCountdown(episode, nextEp, seriesTitle, remainingMs)
             }
-        } else if (remainingMs > 15_000L) {
+        } else if (remainingMs > countdownWindow) {
             if (mutableNextEpisodeState.value !is NextEpisodeState.None) {
                 resetNextEpisodeCountdown()
             }
@@ -754,7 +757,7 @@ class SeriesViewModel(
     ) {
         countdownJob?.cancel()
         countdownJob = viewModelScope.launch {
-            val initialSecs = kotlin.math.min(10, kotlin.math.ceil(initialRemainingMs / 1000.0).toInt()).coerceAtLeast(1)
+            val initialSecs = kotlin.math.min(nextDelaySeconds, kotlin.math.ceil(initialRemainingMs / 1000.0).toInt()).coerceAtLeast(1)
             var secondsLeft = initialSecs
             mutableNextEpisodeState.value = NextEpisodeState.Countdown(
                 nextEpisode = nextEp,
