@@ -40,6 +40,7 @@ enum class VideoScalingMode(val persisted: String, val label: String) {
 data class GeneralSettings(
     val twelveHour: Boolean = false,
     val channelGuide: Boolean = false,
+    val channelNumbers: Boolean = false,
     val fullGuide: Boolean = true,
     val nextDelay: Int = 10,
     val historyLimit: Int = 0,

@@ -181,7 +181,7 @@ fun SeriesScreen(
     Box(Modifier.fillMaxSize().background(watchioScreenBackgroundColor()).testTag("series-screen")) {
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
             WatchioPageHeader(title = "SERIES", onBack = onBack, testTagPrefix = "series",
-                categoryToggle = { sidebar.Toggle("series") }) {
+                sidebar = sidebar) {
                 SeriesSearchIconButton(
                     accent = colors.moviesAccent,
                     onClick = { searchVisible = true },

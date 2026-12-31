@@ -166,10 +166,15 @@ class HomeComposeTest {
         series.assertIsFocused().assert(focusVisualActive)
         series.performKeyInput { pressKey(Key.DirectionLeft) }
         movies.performKeyInput { pressKey(Key.DirectionDown) }
-        composeRule.onNodeWithContentDescription("Refresh Movies").performKeyInput { pressKey(Key.DirectionRight) }
+        composeRule.onNodeWithContentDescription("Refresh Movies").performKeyInput { pressKey(Key.DirectionDown) }
+        val sports = composeRule.onNodeWithTag("home-action-sports")
+        sports.assertIsFocused().assert(focusVisualActive)
+        sports.performKeyInput { pressKey(Key.DirectionLeft) }
         tvGuide.assertIsFocused().assert(focusVisualActive)
         series.assert(focusVisualInactive)
-        tvGuide.performKeyInput { pressKey(Key.DirectionUp) }
+        tvGuide.performKeyInput { pressKey(Key.DirectionRight) }
+        sports.assertIsFocused().performKeyInput { pressKey(Key.DirectionUp) }
+        composeRule.onNodeWithContentDescription("Refresh Movies").assertIsFocused().performKeyInput { pressKey(Key.DirectionUp) }
         movies.assertIsFocused().assert(focusVisualActive)
         movies.performKeyInput { pressKey(Key.DirectionRight) }
         series.assertIsFocused().assert(focusVisualActive)

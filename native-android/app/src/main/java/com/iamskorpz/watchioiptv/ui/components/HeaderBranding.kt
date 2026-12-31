@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
 import okhttp3.Request
 
 private const val ROOT = "https://raw.githubusercontent.com/IAMSKORPZ/Watchio_Website/refs/heads/main/img/Watchio_Images/"
@@ -70,7 +72,7 @@ internal class LogoCache<T : Any>(
                     it.writeUTF(tag)
                     it.write(bytes)
                 }
-                if (!temp.renameTo(file)) return
+                FileSystem.SYSTEM.atomicMove(temp.toOkioPath(), file.toOkioPath())
                 etag = tag
                 image.value = decoded
             }

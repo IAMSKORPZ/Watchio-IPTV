@@ -119,6 +119,7 @@ class WatchioSettingsRepository(
     private fun general(p: Preferences) = GeneralSettings(
         twelveHour = p[general_twelveHour] ?: false,
         channelGuide = p[general_channelGuide] ?: false,
+        channelNumbers = p[general_channelNumbers] ?: false,
         fullGuide = p[general_fullGuide] ?: true,
         nextDelay = p[general_nextDelay]?.coerceIn(1, 60) ?: 10,
         historyLimit = p[general_historyLimit]?.coerceIn(0, 500) ?: 0,
@@ -134,6 +135,7 @@ class WatchioSettingsRepository(
             require(GeneralSettings.validAgent(next.playlistAgent))
             p[general_twelveHour] = next.twelveHour
             p[general_channelGuide] = next.channelGuide
+            p[general_channelNumbers] = next.channelNumbers
             p[general_fullGuide] = next.fullGuide
             p[general_nextDelay] = next.nextDelay
             p[general_historyLimit] = next.historyLimit
@@ -410,6 +412,7 @@ class WatchioSettingsRepository(
         val PlayerAutoPlayNextEpisode = booleanPreferencesKey("player_auto_play_next_episode")
         val general_twelveHour = booleanPreferencesKey("general_twelveHour")
         val general_channelGuide = booleanPreferencesKey("general_channelGuide")
+        val general_channelNumbers = booleanPreferencesKey("general_channelNumbers")
         val general_fullGuide = booleanPreferencesKey("general_fullGuide")
         val general_nextDelay = intPreferencesKey("general_nextDelay")
         val general_historyLimit = intPreferencesKey("general_historyLimit")

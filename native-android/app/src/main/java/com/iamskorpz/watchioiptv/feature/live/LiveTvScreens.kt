@@ -200,7 +200,7 @@ fun LiveTvScreen(
     ) {
         Column(Modifier.fillMaxSize()) {
             LiveHeader(
-                categoryToggle = { sidebar.Toggle("live") },
+                sidebar = sidebar,
                 onSearchVisible = {
                     onLiveSearch("")
                     liveSearchVisible = true
@@ -306,13 +306,13 @@ fun LiveTvScreen(
 
 @Composable
 private fun LiveHeader(
-    categoryToggle: @Composable () -> Unit,
+    sidebar: com.iamskorpz.watchioiptv.ui.components.CategorySidebar,
     onSearchVisible: () -> Unit,
     onRefreshEpg: () -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = LocalWatchioColors.current
-    WatchioPageHeader(title = "LIVE TV", onBack = onBack, testTagPrefix = "live", categoryToggle = categoryToggle) {
+    WatchioPageHeader(title = "LIVE TV", onBack = onBack, testTagPrefix = "live", sidebar = sidebar) {
         LiveSearchIconButton(
             accent = colors.seriesAccent,
             onClick = onSearchVisible,
@@ -990,18 +990,20 @@ private fun ChannelRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
+                    val settings = com.iamskorpz.watchioiptv.LocalGeneral.current
+                    if (settings.channelNumbers) Text(
                         text = channelNumber,
+                        modifier = Modifier.testTag("live-channel-number"),
                         color = colors.textMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Column(Modifier.weight(1f, fill = false)) {
-                        val settings = com.iamskorpz.watchioiptv.LocalGeneral.current
                         val current = guide?.currentTitle?.takeIf { settings.channelGuide }
+                        val nameSize = if (channel.name.length > 24) 13.sp else 15.sp
                         Text(channel.name, color = colors.textPrimary,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = if (current == null) 2 else 1, overflow = TextOverflow.Ellipsis)
+                            fontSize = nameSize, lineHeight = nameSize * 1.2f, softWrap = true)
                         if (current != null) {
                             val next = guide.nextTitle?.takeIf { settings.fullGuide }
                             Text(if (next == null) current else "$current · Next: $next",

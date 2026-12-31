@@ -51,14 +51,14 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun WatchioPageHeader(
+internal fun WatchioPageHeader(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     testTagPrefix: String = "page",
     artworkReadability: Boolean = false,
     leadingIcon: (@Composable () -> Unit)? = null,
-    categoryToggle: (@Composable () -> Unit)? = null,
+    sidebar: CategorySidebar? = null,
     actions: @Composable () -> Unit = {},
 ) {
     val colors = LocalWatchioColors.current
@@ -90,7 +90,7 @@ fun WatchioPageHeader(
     ) {
         val isMobile = maxWidth < 700.dp
         val isMedium = maxWidth in 700.dp..980.dp
-        val narrow = categoryToggle != null && maxWidth < 430.dp
+        val narrow = sidebar != null && maxWidth < 460.dp
         val actionGap = if (isMobile) 6.dp else spacing.sm
 
         Row(
@@ -101,29 +101,34 @@ fun WatchioPageHeader(
             horizontalArrangement = Arrangement.spacedBy(if (isMobile) spacing.xs else spacing.sm),
         ) {
             WatchioHeaderBackButton(onClick = onBack, testTag = "$testTagPrefix-back-icon")
-            categoryToggle?.invoke()
-            if (leadingIcon != null || !isMobile) {
+            if (sidebar?.visible ?: (leadingIcon != null || !isMobile)) {
                 val logoWidth = when {
+                    narrow -> ((this@BoxWithConstraints.maxWidth - 300.dp) / 2).coerceIn(26.dp, 68.dp)
                     isMobile -> (this@BoxWithConstraints.maxWidth * 0.16f).coerceAtMost(96.dp)
                     isMedium -> 108.dp
                     else -> 144.dp
                 }
-                HeaderLogo(home = false, modifier = Modifier.width(logoWidth).height(48.dp)) {
-                    if (leadingIcon != null) leadingIcon() else {
-                        WatchioLogoMark(accentColor = accentColor, playColor = primaryColor)
-                        if (!isMedium) {
-                            Text(
-                                "Watchio",
-                                color = primaryColor,
-                                style = type.cardTitle,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                Box(Modifier.width(logoWidth).testTag("$testTagPrefix-logo"), contentAlignment = Alignment.Center) {
+                    HeaderLogo(home = false, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (leadingIcon != null) leadingIcon() else {
+                                WatchioLogoMark(accentColor = accentColor, playColor = primaryColor)
+                                if (!isMedium && !isMobile) {
+                                    Text(
+                                        "Watchio",
+                                        color = primaryColor,
+                                        style = type.cardTitle,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
+            sidebar?.Toggle(testTagPrefix)
         }
         Text(
             title,
@@ -221,6 +226,7 @@ internal fun rememberCategorySidebar(): CategorySidebar {
 }
 
 internal class CategorySidebar(private val shown: MutableState<Boolean>) {
+    val visible get() = shown.value
     private val toggleFocus = FocusRequester()
     private val categoryFocus = FocusRequester()
     val leftTarget get() = if (shown.value) categoryFocus else toggleFocus
@@ -251,13 +257,13 @@ internal class CategorySidebar(private val shown: MutableState<Boolean>) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Canvas(Modifier.size(21.dp)) {
                     val unit = size.width / 20f
-                    val pen = Stroke(1.6f * unit)
-                    drawRoundRect(ink, cornerRadius = androidx.compose.ui.geometry.CornerRadius(3 * unit), style = pen)
-                    drawLine(ink, Offset(6 * unit, 0f), Offset(6 * unit, size.height), pen.width)
-                    val tip = if (visible) 10f else 16f
-                    val tail = 26f - tip
-                    for (y in listOf(7f, 13f)) {
-                        drawLine(ink, Offset(tail * unit, y * unit), Offset(tip * unit, 10 * unit), pen.width, StrokeCap.Round)
+                    if (visible) {
+                        drawLine(ink, Offset(3f, 3f) * unit, Offset(17f, 17f) * unit, 2 * unit, StrokeCap.Round)
+                        drawLine(ink, Offset(3f, 17f) * unit, Offset(17f, 3f) * unit, 2 * unit, StrokeCap.Round)
+                    } else {
+                        for (y in 4..16 step 6) {
+                            drawLine(ink, Offset(1f, y.toFloat()) * unit, Offset(19f, y.toFloat()) * unit, 2 * unit, StrokeCap.Round)
+                        }
                     }
                 }
             }

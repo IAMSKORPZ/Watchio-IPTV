@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.isToggleable
@@ -73,7 +74,14 @@ class SettingsMenuComposeTest {
         scrollSettingsCard("settings-check-updates")
         scrollSettingsCard("settings-integrations")
         composeRule.onNodeWithTag("settings-integrations").performClick()
-        for (service in listOf("google-drive", "trakt-tv", "opensubtitles")) {
+        scrollSettingsCard("integration-google-drive")
+        composeRule.onNodeWithTag("integration-google-drive").performClick()
+        composeRule.onNodeWithText("Disconnected").assertIsDisplayed()
+        composeRule.onNodeWithTag("storage-device").performScrollTo().assertIsSelected()
+        composeRule.onNodeWithTag("storage-drive").performScrollTo().assertIsNotEnabled().assertIsNotSelected()
+        pressBack()
+        composeRule.waitUntilAtLeastOneExists(hasTestTag("integration-google-drive"), 5_000)
+        for (service in listOf("trakt-tv", "opensubtitles")) {
             val tag = "integration-$service"
             scrollSettingsCard(tag)
             composeRule.onNodeWithTag(tag).performClick()

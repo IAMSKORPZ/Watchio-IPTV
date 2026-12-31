@@ -61,9 +61,10 @@ class ThemeStartupPersistenceTest {
         val provider = ProviderId("synthetic")
         session {
             assertEquals("HH:mm", playerSettings.first().general.clockPattern)
+            assertEquals(false, playerSettings.first().general.channelNumbers)
             setSelectedProviderId(provider)
             setAutoPlayNextEpisode(false)
-            updateGeneral { it.copy(twelveHour = true, channelGuide = true, nextDelay = 30, historyLimit = 10) }
+            updateGeneral { it.copy(twelveHour = true, channelGuide = true, channelNumbers = true, nextDelay = 30, historyLimit = 10) }
             updateGeneral { it.copy(playlistAgent = "Watchio-Test", language = "en", subtitles = "on", autoClean = true) }
             val invalid = runCatching { updateGeneral { it.copy(playlistAgent = "bad\r\nOther: injected") } }
             assertEquals(true, invalid.exceptionOrNull() is IllegalArgumentException)
@@ -74,7 +75,7 @@ class ThemeStartupPersistenceTest {
             assertEquals(false, settings.autoPlayNextEpisode)
             assertEquals("h:mm a", settings.general.clockPattern)
             assertEquals(com.iamskorpz.watchioiptv.domain.repository.GeneralSettings(
-                twelveHour = true, channelGuide = true, nextDelay = 30, historyLimit = 10,
+                twelveHour = true, channelGuide = true, channelNumbers = true, nextDelay = 30, historyLimit = 10,
                 playlistAgent = "Watchio-Test", language = "en", subtitles = "on", autoClean = true,
             ), settings.general)
         }

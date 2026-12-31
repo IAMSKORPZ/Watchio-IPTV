@@ -168,6 +168,8 @@ import com.iamskorpz.watchioiptv.feature.library.MyListScreen
 import com.iamskorpz.watchioiptv.feature.library.MyListViewModel
 import com.iamskorpz.watchioiptv.feature.library.contentRoute
 import com.iamskorpz.watchioiptv.feature.library.searchRoute
+import com.iamskorpz.watchioiptv.feature.settings.DriveStorage
+import com.iamskorpz.watchioiptv.feature.settings.StorageDestination
 import com.iamskorpz.watchioiptv.feature.movies.MovieDetailsScreen
 import com.iamskorpz.watchioiptv.feature.movies.MoviePlayerScreen
 import com.iamskorpz.watchioiptv.feature.movies.MoviesScreen
@@ -1948,7 +1950,6 @@ internal fun HomeScreen(
                 activeServerOnline = activeServerOnline,
                 activeServerStatus = activeServerStatus,
                 onSearch = onSearch,
-                onSports = onSports,
                 onAnnouncements = onAnnouncements,
                 onSettings = onSettings,
                 announcementUnreadCount = announcementUnreadCount,
@@ -1961,73 +1962,61 @@ internal fun HomeScreen(
                     onAddM3uUrlProvider = onAddM3uUrlProvider,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
+                SportsTile(onSports, Modifier.fillMaxWidth().height(68.dp))
             } else {
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .testTag("home-reference-grid"),
-                    horizontalArrangement = Arrangement.spacedBy(spacing.lg),
                 ) {
                     val liveAction = HomeAction("LIVE TV", "Watch Live TV Channels", formatHomeUpdatedTime(liveRefreshAtEpochMs), WatchioIconKind.LiveTv, WatchioIconColors.LiveTv, onLiveTv)
                     val movieAction = HomeAction("MOVIES", "Browse a wide selection", formatHomeUpdatedTime(moviesRefreshAtEpochMs), WatchioIconKind.Movies, WatchioIconColors.Movies, onMovies)
                     val seriesAction = HomeAction("SERIES", "Discover and binge-watch", formatHomeUpdatedTime(seriesRefreshAtEpochMs), WatchioIconKind.TvShows, WatchioIconColors.TvShows, onSeries)
-                    HomePrimaryCard(
-                        action = liveAction,
-                        refreshing = liveRefreshing,
-                        onRefresh = onRefreshLive,
-                        cardFocusRequester = firstFocus,
-                        refreshFocusRequester = liveRefreshFocus,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .testTag("home-live-tv"),
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(spacing.lg),
-                    ) {
+                    // Split the gutter so all three primary cards retain equal widths.
+                    Box(Modifier.weight(1f).fillMaxHeight().padding(end = spacing.lg * 2 / 3)) {
                         HomePrimaryCard(
-                            action = movieAction,
-                            refreshing = moviesRefreshing,
-                            onRefresh = onRefreshMovies,
-                            cardFocusRequester = moviesFocus,
-                            refreshFocusRequester = moviesRefreshFocus,
-                            modifier = Modifier
-                                .weight(0.72f)
-                                .fillMaxWidth()
-                                .testTag("home-movies"),
-                        )
-                        HomeSecondaryPill(
-                            action = HomeAction("TV Guide", "Now and Next", "", WatchioIconKind.Guide, WatchioIconColors.LiveTv, onTvGuide),
-                            modifier = Modifier
-                                .weight(0.28f)
-                                .fillMaxWidth()
-                                .testTag("home-tv-guide"),
+                            action = liveAction,
+                            refreshing = liveRefreshing,
+                            onRefresh = onRefreshLive,
+                            cardFocusRequester = firstFocus,
+                            refreshFocusRequester = liveRefreshFocus,
+                            modifier = Modifier.fillMaxSize().testTag("home-live-tv"),
                         )
                     }
                     Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        modifier = Modifier.weight(2f).fillMaxHeight().padding(start = spacing.lg / 3),
                         verticalArrangement = Arrangement.spacedBy(spacing.lg),
                     ) {
-                        HomePrimaryCard(
-                            action = seriesAction,
-                            refreshing = seriesRefreshing,
-                            onRefresh = onRefreshSeries,
-                            cardFocusRequester = seriesFocus,
-                            refreshFocusRequester = seriesRefreshFocus,
-                            modifier = Modifier
-                                .weight(0.72f)
-                                .fillMaxWidth()
-                                .testTag("home-series"),
-                        )
-                        HomeSecondaryPill(
-                            action = HomeAction("Downloads", "Watch offline", "", WatchioIconKind.Downloads, WatchioIconColors.ComingSoon, onDownloads),
-                            modifier = Modifier
-                                .weight(0.28f)
-                                .fillMaxWidth()
-                                .testTag("home-downloads"),
-                        )
+                        Row(Modifier.weight(0.72f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing.lg)) {
+                            HomePrimaryCard(
+                                action = movieAction,
+                                refreshing = moviesRefreshing,
+                                onRefresh = onRefreshMovies,
+                                cardFocusRequester = moviesFocus,
+                                refreshFocusRequester = moviesRefreshFocus,
+                                modifier = Modifier.weight(1f).fillMaxHeight().testTag("home-movies"),
+                            )
+                            HomePrimaryCard(
+                                action = seriesAction,
+                                refreshing = seriesRefreshing,
+                                onRefresh = onRefreshSeries,
+                                cardFocusRequester = seriesFocus,
+                                refreshFocusRequester = seriesRefreshFocus,
+                                modifier = Modifier.weight(1f).fillMaxHeight().testTag("home-series"),
+                            )
+                        }
+                        Row(Modifier.weight(0.28f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing.lg)) {
+                            HomeSecondaryPill(
+                                action = HomeAction("TV Guide", "Now and Next", "", WatchioIconKind.Guide, WatchioIconColors.LiveTv, onTvGuide),
+                                modifier = Modifier.weight(1f).fillMaxHeight().testTag("home-tv-guide"),
+                            )
+                            SportsTile(onSports, Modifier.weight(1f).fillMaxHeight())
+                            HomeSecondaryPill(
+                                action = HomeAction("Downloads", "Watch offline", "", WatchioIconKind.Downloads, WatchioIconColors.ComingSoon, onDownloads),
+                                modifier = Modifier.weight(1f).fillMaxHeight().testTag("home-downloads"),
+                            )
+                        }
                     }
                 }
             }
@@ -2940,7 +2929,6 @@ internal fun HomeTopBar(
     activeServerOnline: Boolean = true,
     activeServerStatus: String = if (activeServerOnline) "Connected" else "Connection issue",
     onSearch: () -> Unit,
-    onSports: () -> Unit,
     onAnnouncements: () -> Unit,
     onSettings: () -> Unit,
     announcementUnreadCount: Int = 0,
@@ -2981,7 +2969,6 @@ internal fun HomeTopBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 HomeTopAction("Search", WatchioIconKind.Search, WatchioIconColors.Search, onSearch, contentDescription = "Search", testTag = "home-search")
-                HomeTopAction("Sports", WatchioIconKind.Football, WatchioIconColors.Football, onSports)
                 HomeTopAction(
                     "Notifications",
                     WatchioIconKind.Announcements,
@@ -3336,6 +3323,14 @@ internal fun HomeRefreshProgress(title: String, accent: Color, progress: Float) 
 }
 
 @Composable
+private fun SportsTile(onSports: () -> Unit, modifier: Modifier) {
+    HomeSecondaryPill(
+        action = HomeAction("Sports", "Fixtures and scores", "", WatchioIconKind.Football, WatchioIconColors.Football, onSports),
+        modifier = modifier.testTag("home-action-sports"),
+    )
+}
+
+@Composable
 private fun HomeSecondaryPill(action: HomeAction, modifier: Modifier = Modifier) {
     val colors = LocalWatchioColors.current
     val spacing = LocalWatchioSpacing.current
@@ -3575,6 +3570,13 @@ private fun SettingsRootScreen(
     var panelTarget by rememberSaveable { mutableStateOf("") }
     var integrations by rememberSaveable { mutableStateOf(false) }
     var comingSoon by rememberSaveable { mutableStateOf<String?>(null) }
+    var driveSetup by rememberSaveable { mutableStateOf(false) }
+    if (driveSetup) {
+        SettingsDetailScreen("Google Drive", onBack = { driveSetup = false }) {
+            DriveStorageSettings()
+        }
+        return
+    }
     val panels = remember(colors) {
         listOf(
             SettingsCategory("General Settings", "Playback defaults, guide and storage", WatchioIconKind.Settings, colors.focusGlow, onGeneral, "settings-general"),
@@ -3598,7 +3600,9 @@ private fun SettingsRootScreen(
     val byTag = panels.associateBy { it.testTag }
     val page = group
     val categories = if (integrations) {
-        listOf("Google Drive", "Trakt TV", "OpenSubtitles").map { service ->
+        listOf(SettingsCategory("Google Drive integration", "Account and storage",
+            WatchioIconKind.Settings, colors.focusGlow, { driveSetup = true }, "integration-google-drive")) +
+            listOf("Trakt TV", "OpenSubtitles").map { service ->
             SettingsCategory("$service integration", "Coming soon", WatchioIconKind.ComingSoon,
                 colors.focusGlow, { comingSoon = service }, "integration-${service.lowercase().replace(" ", "-")}")
         }
@@ -4207,6 +4211,30 @@ internal fun StreamFormatSettingsContent(
 }
 
 @Composable
+internal fun UnavailableDriveAccount() {
+    val colors = LocalWatchioColors.current
+    Text("Disconnected", color = colors.textPrimary, modifier = Modifier.testTag("drive-status"))
+    Text("Google Drive sign-in is unavailable in this build. No files are uploaded.",
+        color = colors.textSecondary)
+}
+
+@Composable
+private fun DriveStorageSettings() {
+    val storage = remember { DriveStorage() }
+    SettingsSection("ACCOUNT")
+    UnavailableDriveAccount()
+    SettingsSection("STORAGE")
+    SettingsRow("This device", WatchioIconKind.Downloads, Modifier.testTag("storage-device"),
+        subtitle = "Keep downloads on this device.",
+        chosen = storage.destination == StorageDestination.Device) {
+    }
+    SettingsRow("Google Drive", WatchioIconKind.Settings, Modifier.testTag("storage-drive"),
+        subtitle = "Cloud transfers are not available yet.", enabled = false,
+        chosen = storage.destination == StorageDestination.GoogleDrive) {
+    }
+}
+
+@Composable
 private fun GeneralSettingsContent(autoplay: Boolean, vm: SettingsViewModel) {
     val settings = LocalGeneral.current
     val app = LocalContext.current.applicationContext as WatchioNativeApplication
@@ -4214,6 +4242,9 @@ private fun GeneralSettingsContent(autoplay: Boolean, vm: SettingsViewModel) {
     val languages = mapOf("" to "Device default", "en" to "English", "fr" to "French", "de" to "German",
         "it" to "Italian", "pl" to "Polish", "es" to "Spanish", "pt" to "Portuguese", "ar" to "Arabic")
     SettingsSection("CHANNEL LIST")
+    BooleanSettingCard("Show channel numbers", "Show the position in the current list.", settings.channelNumbers) {
+        vm.updateGeneral { it.copy(channelNumbers = !it.channelNumbers) }
+    }
     BooleanSettingCard("Show EPG in channel list", "Show the current programme when available.", settings.channelGuide) {
         vm.updateGeneral { it.copy(channelGuide = !it.channelGuide) }
     }

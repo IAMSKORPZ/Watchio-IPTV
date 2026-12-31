@@ -191,7 +191,7 @@ fun MoviesScreen(
     Box(Modifier.fillMaxSize().background(watchioScreenBackgroundColor()).testTag("movies-screen")) {
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
             WatchioPageHeader(title = "MOVIES", onBack = onBack, testTagPrefix = "movies",
-                categoryToggle = { sidebar.Toggle("movies") }) {
+                sidebar = sidebar) {
                 MoviesSearchIconButton(
                     accent = colors.seriesAccent,
                     onClick = { searchVisible = true },

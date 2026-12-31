@@ -289,6 +289,11 @@ class LandscapeResponsiveComposeTest {
         val previewWidth = previewBounds.right - previewBounds.left
         assertTrue("channel column should stay readable; width=$channelWidth", channelWidth >= 150.dp)
         assertTrue("preview should keep useful compact width; width=$previewWidth", previewWidth >= 230.dp)
+        composeRule.onNodeWithTag("live-channel-number", useUnmergedTree = true).assertDoesNotExist()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        composeRule.onAllNodesWithText(channel.name, useUnmergedTree = true)[0]
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertTrue(layouts.single().let { !it.hasVisualOverflow && !it.isLineEllipsized(it.lineCount - 1) })
         assertCategoryToggle("live", "live-category-panel", "live-channel-list")
         composeRule.onNodeWithTag("live-preview").assertIsDisplayed()
     }
@@ -485,6 +490,9 @@ class LandscapeResponsiveComposeTest {
         val rail = composeRule.onNodeWithTag(railTag)
         val panel = composeRule.onNodeWithTag(contentTag)
         val back = composeRule.onNodeWithTag("$prefix-back-icon")
+        val logo = composeRule.onNodeWithTag("$prefix-logo", useUnmergedTree = true)
+        val bounds = logo.assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(back.getUnclippedBoundsInRoot().right <= bounds.left && bounds.right <= toggle.getUnclippedBoundsInRoot().left)
         rail.assertIsDisplayed()
         fun panelWidth() = panel.getUnclippedBoundsInRoot().let { it.right - it.left }
         val original = panelWidth()
@@ -492,10 +500,12 @@ class LandscapeResponsiveComposeTest {
         back.performKeyInput { pressKey(Key.DirectionRight) }
         toggle.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
         rail.assertDoesNotExist()
+        logo.assertDoesNotExist()
         toggle.assertIsFocused()
         assertTrue(panelWidth() > original)
         back.assertIsDisplayed()
         toggle.performClick()
+        logo.assertIsDisplayed()
         rail.assertIsDisplayed()
         assertTrue(panelWidth() == original)
     }
@@ -2982,6 +2992,7 @@ class LandscapeResponsiveComposeTest {
 
     private fun assertHomeRefreshTraversal(cardTag: String, refreshTag: String, refreshIndex: Int) {
         val refreshes = IntArray(3)
+        var sportsClicks = 0
         setLandscapeKeyboardContent {
             WatchioTheme {
                 HomeScreen(
@@ -3013,7 +3024,7 @@ class LandscapeResponsiveComposeTest {
                     onMovies = {},
                     onSeries = {},
                     onSearch = {},
-                    onSports = {},
+                    onSports = { sportsClicks++ },
                     onAnnouncements = {},
                     announcementUnreadCount = 0,
                     onRefreshLive = { refreshes[0]++ },
@@ -3024,6 +3035,28 @@ class LandscapeResponsiveComposeTest {
         }
 
         val card = composeRule.onNodeWithTag(cardTag, useUnmergedTree = true)
+        val tiles = listOf("home-tv-guide", "home-action-sports", "home-downloads").map {
+            composeRule.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        fun homeBounds(tag: String) = composeRule.onNodeWithTag(tag, useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val live = homeBounds("home-live-tv")
+        val movies = homeBounds("home-movies")
+        val series = homeBounds("home-series")
+        val grid = homeBounds("home-reference-grid")
+        assertTrue(live.left == grid.left && live.top == grid.top && live.bottom == grid.bottom)
+        assertTrue(live.right < movies.left && movies.right < series.left)
+        assertTrue(kotlin.math.abs(live.width - movies.width) <= 2f && kotlin.math.abs(series.width - movies.width) <= 1f)
+        assertTrue(movies.top == live.top && series.top == live.top && movies.bottom == series.bottom)
+        assertTrue(tiles.first().left == movies.left && tiles.last().right == series.right)
+        assertTrue(tiles.first().top > movies.bottom && tiles.first().bottom == live.bottom)
+        assertTrue(tiles.zipWithNext().all { (a, b) ->
+            a.right <= b.left && a.top == b.top && a.bottom == b.bottom && kotlin.math.abs(a.width - b.width) <= 1f
+        })
+        val sports = composeRule.onNodeWithTag("home-action-sports")
+        sports.performSemanticsAction(SemanticsActions.RequestFocus)
+        sports.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        composeRule.runOnIdle { assertEquals(1, sportsClicks) }
         val refresh = composeRule.onNodeWithTag(refreshTag, useUnmergedTree = true)
         card.performSemanticsAction(SemanticsActions.RequestFocus)
         card.assertIsFocused()

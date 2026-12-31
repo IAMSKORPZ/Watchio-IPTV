@@ -44,7 +44,7 @@ class HomeHeaderActionsComposeTest {
                     Column {
                         HomeTopBar(
                             now = LocalDateTime.of(2026, 8, 30, 12, 0),
-                            onSearch = {}, onSports = {}, onAnnouncements = {}, onSettings = {},
+                            onSearch = {}, onAnnouncements = {}, onSettings = {},
                         )
                         WatchioPageHeader(title = "MOVIES", onBack = {}, testTagPrefix = "movies")
                     }
@@ -70,7 +70,6 @@ class HomeHeaderActionsComposeTest {
     @Test
     fun tvHeaderActionsAreIconOnlyAccessibleFocusableEvenAndInteractive() {
         var searchClicked = false
-        var sportsClicked = false
         var announcementsClicked = false
         var settingsClicked = false
 
@@ -84,7 +83,6 @@ class HomeHeaderActionsComposeTest {
                     HomeTopBar(
                         now = LocalDateTime.of(2026, 8, 30, 12, 0),
                         onSearch = { searchClicked = true },
-                        onSports = { sportsClicked = true },
                         onAnnouncements = { announcementsClicked = true },
                         onSettings = { settingsClicked = true },
                         announcementUnreadCount = 12,
@@ -95,7 +93,6 @@ class HomeHeaderActionsComposeTest {
 
         val actions = listOf(
             "Search" to "home-search",
-            "Sports" to "home-action-sports",
             "Notifications, 12 unread notifications" to "home-notifications",
             "Settings" to "home-settings",
         )
@@ -116,7 +113,8 @@ class HomeHeaderActionsComposeTest {
             composeRule.onNodeWithTag(tag).performClick()
             bounds.left
         }
-        assertTrue(searchClicked && sportsClicked && announcementsClicked && settingsClicked)
+        composeRule.onNodeWithTag("home-action-sports").assertDoesNotExist()
+        assertTrue(searchClicked && announcementsClicked && settingsClicked)
         assertTrue("header actions must preserve left-to-right DPAD order", leftEdges == leftEdges.sorted())
         composeRule.onNodeWithTag("home-announcements-badge").assertIsDisplayed()
         composeRule.onNodeWithText("9+").assertIsDisplayed()
@@ -128,7 +126,7 @@ class HomeHeaderActionsComposeTest {
             WatchioTheme {
                 HomeTopBar(
                     now = LocalDateTime.of(2026, 8, 30, 12, 0),
-                    onSearch = {}, onSports = {}, onAnnouncements = {}, onSettings = {},
+                    onSearch = {}, onAnnouncements = {}, onSettings = {},
                     announcementUnreadCount = 0,
                 )
             }
@@ -145,7 +143,6 @@ class HomeHeaderActionsComposeTest {
                     now = LocalDateTime.of(2026, 9, 13, 12, 0),
                     activeServerLabel = "MediaTitans",
                     onSearch = {},
-                    onSports = {},
                     onAnnouncements = {},
                     onSettings = {},
                 )
@@ -167,7 +164,6 @@ class HomeHeaderActionsComposeTest {
                     activeServerLabel = "AW999",
                     activeServerOnline = false,
                     onSearch = {},
-                    onSports = {},
                     onAnnouncements = {},
                     onSettings = {},
                 )
