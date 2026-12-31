@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "dev",
-  "versionCode": 23,
-  "versionName": "0.1.9-dev.2-debug",
+  "versionCode": 26,
+  "versionName": "0.1.11-dev.1-debug",
   "minimumSupportedVersionCode": 1,
   "mandatory": false,
-  "publishedAt": "2026-12-26T21:07:37.481996Z",
+  "publishedAt": "2026-12-31T23:31:54.201512Z",
   "releaseNotes": [
-    "Improved TV focus, account recovery, startup refresh, guide retries, Quick Login, backup restore and offline download reliability."
+    "Improved Home layout, branding refresh, navigation and settings. Google Drive recording and TV sign-in are not enabled in this DEV build."
   ],
-  "githubRelease": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/tag/v0.1.9-dev.2",
+  "githubRelease": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/tag/v0.1.11-dev.1",
   "apk": {
-    "fileName": "watchio-dev-0.1.9-dev.2-debug.apk",
-    "downloadUrl": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/download/v0.1.9-dev.2/watchio-dev-0.1.9-dev.2-debug.apk",
-    "sha256": "2f99552a8f13db9be8fbb9d4cb770dbb5e4349182217e6022485ae4cd41cae0d"
+    "fileName": "watchio-dev-0.1.11-dev.1-debug.apk",
+    "downloadUrl": "https://github.com/IAMSKORPZ/Watchio-IPTV/releases/download/v0.1.11-dev.1/watchio-dev-0.1.11-dev.1-debug.apk",
+    "sha256": "937bc2e9f0f31c2e696ec493b38f5eeb94694ed88d8dab5c2ab8f8742f833dbe"
   }
 }

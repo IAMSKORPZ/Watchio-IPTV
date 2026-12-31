@@ -1,1 +1,1 @@
-2f99552a8f13db9be8fbb9d4cb770dbb5e4349182217e6022485ae4cd41cae0d  watchio-dev-0.1.9-dev.2-debug.apk
+937bc2e9f0f31c2e696ec493b38f5eeb94694ed88d8dab5c2ab8f8742f833dbe  watchio-dev-0.1.11-dev.1-debug.apk
