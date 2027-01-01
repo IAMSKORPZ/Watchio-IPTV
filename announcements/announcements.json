@@ -47,6 +47,17 @@
         "type": "OPEN_UPDATER",
         "label": "UPDATE NOW"
       }
+    },
+    {
+      "id": "watchio-v0-1-11-dev-1-2026-12-31",
+      "title": "Watchio DEV preview: v0.1.11-dev.1",
+      "body": "A new development build is available for testers, with a refreshed Home layout, updated branding, and navigation and settings improvements. This is a DEV-only testing update; the public release remains v0.1.10. Google Drive recording and TV sign-in are still in development.\n\nYour entertainment, your way.",
+      "publishedAt": "2026-12-31T23:31:54Z",
+      "type": "FEATURE",
+      "priority": "NORMAL",
+      "enabled": true,
+      "dismissible": true,
+      "action": null
     }
   ]
 }
